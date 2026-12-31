@@ -26,6 +26,7 @@ UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteRows
 SORT_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteRowsSortBothTypedShelves"
 MOVIE_PLAY_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteMovieContextPlaysOnlyItsExactOriginal"
 PAGING_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteRowsPageAtTheFocusedTail"
+TYPED_LIBRARY_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinAppleTVTypesAndPagesTheFavoritesLibrary"
 REMOVAL_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinLocalFavoriteMovieRemovalKeepsOwnerAndFocus"
 EPISODE_REMOVAL_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinLocalFavoriteEpisodeRemovalKeepsOwnerAndFocus"
 SHOW_REMOVAL_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinLocalFavoriteShowRemovalKeepsOwnerAndFocus"
@@ -151,7 +152,7 @@ class FavoritesRelay(STUDIOS["StudioRelay"]):
                     "ids": [item["Id"] for item in response.get("Items", [])],
                 })
                 hold = (self.server.holds_page and not self.server.receipt["held"] and role == "primary"
-                        and authorized and status == 200 and limit == offset == 15 and types == "Movie"
+                        and authorized and status == 200 and limit == offset == self.server.held_page_offset and types == "Movie"
                         and query.get("sortby") == "SortName" and query.get("sortorder") == "Ascending")
                 if hold:
                     self.server.receipt["held"] = True
@@ -414,7 +415,8 @@ def reverse_dates(titles):
 
 
 def seed(address, sorting, paging, hold, episodes, people, music_videos, music_artists, music_albums, music_songs,
-         removal=None, episode_removal=None, show_removal=None, episode_series=None, movie_play=None, episode_play=None):
+         removal=None, episode_removal=None, show_removal=None, episode_series=None, movie_play=None, episode_play=None,
+         typed_library=False):
     stock, password, peer_password, read_bookmark = STUDIOS["seed"](
         address, selection=False, music_videos=music_videos, music_artists=music_artists or music_albums or music_songs,
         private_shows=bool(show_removal),
@@ -635,6 +637,19 @@ def seed(address, sorting, paging, hold, episodes, people, music_videos, music_a
                 pages[kind][mode] = [item["Id"] for item in items]
         stock["pages"] = pages
 
+    if typed_library:
+        stock["typedLibrary"] = {
+            kind: {
+                mode: [item["Id"] for item in query_items(primary, stock["viewer"], Filters="IsFavorite",
+                                                           IncludeItemTypes=kind, SortBy=sort, SortOrder=direction, Limit=120)]
+                for mode, sort, direction in (("title", "SortName", "Ascending"), ("added", "DateCreated", "Descending"))
+            }
+            for kind in ("Movie", "Series", "Episode")
+        }
+        assert len(stock["typedLibrary"]["Movie"]["title"]) > 30
+        assert all(stock["typedLibrary"][kind]["title"] for kind in ("Series", "Episode"))
+        assert set(stock["typedLibrary"]["Episode"]["title"]) == set(stock["episodes"]["ids"])
+
     if movie_play:
         target = actor_items[REMOVAL_TITLE]
         assert stock["pages"]["Movie"]["name"][REMOVAL_INDEX] == target != stock["target"]
@@ -720,7 +735,11 @@ def seed(address, sorting, paging, hold, episodes, people, music_videos, music_a
             excluded = primary.request(f"/UserItems/{stock['episodes']['nonFavorite']}/UserData")
             movie = primary.request(f"/UserItems/{stock['target']}/UserData")
             starting_ticks = stock["episodePlayback"]["ticks"] if episode_play else stock["ticks"]
-            assert not own["Played"] and own["PlaybackPositionTicks"] > starting_ticks
+            assert not own["Played"]
+            if typed_library:
+                assert own["PlaybackPositionTicks"] == starting_ticks
+            else:
+                assert own["PlaybackPositionTicks"] > starting_ticks
             assert not peer_progress["Played"] and peer_progress["PlaybackPositionTicks"] == PEER_EPISODE_TICKS
             assert all(not entry["Played"] and entry["PlaybackPositionTicks"] == 0
                        for entry in (cross_actor, cross_peer, excluded))
@@ -766,7 +785,8 @@ def seed(address, sorting, paging, hold, episodes, people, music_videos, music_a
                 assert all(item["Type"] != "Person" for item in ordinary)
             check["personFavoritesUnchanged"] = True
         for client, viewer_id, ids in ((primary, stock["viewer"], primary_favorites), (peer, stock["peer"], peer_favorites)):
-            data = query_items(client, viewer_id, Filters="IsFavorite", IncludeItemTypes=item_types)
+            data = query_items(client, viewer_id, Filters="IsFavorite", IncludeItemTypes=item_types,
+                               **({"Limit": 120} if typed_library else {}))
             removed = {stock["removal"]["target"]} if (removal or episode_removal or show_removal) and viewer_id == stock["viewer"] else set()
             assert {item["Id"] for item in data} == set(ids) - removed
         if episode_removal:
@@ -998,6 +1018,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--sort", action="store_true", help="Verify native Favorites row field and direction.")
     modes.add_argument("--paging", action="store_true", help="Verify the focus-triggered typed Favorites continuation.")
+    modes.add_argument("--library-types", action="store_true", help="Verify Siri media types and stale paging in the Favorites library.")
     modes.add_argument("--movie-play", choices=("resume", "play"), help="Verify exact contextual playback on a paged Favorite Movie.")
     modes.add_argument("--remove", choices=("accept", "refused"), help="Verify the exact local Favorite Movies removal.")
     modes.add_argument("--show-remove", choices=("accept", "refused"), help="Verify the exact local Favorite Shows removal.")
@@ -1017,10 +1038,11 @@ def main():
     args = parser.parse_args()
     if args.hold and not args.paging:
         parser.error("--hold requires --paging.")
-    paging = bool(args.paging or args.remove or args.movie_play)
+    paging = bool(args.paging or args.remove or args.movie_play or args.library_types)
     episode_series = args.episode_series or ("accept" if args.episode_play else None)
-    episodes = args.episodes or bool(args.episode_remove or episode_series)
-    test = (MOVIE_PLAY_UI if args.movie_play else EPISODE_PLAY_UI if args.episode_play else EPISODE_SERIES_UI if args.episode_series else SHOW_REMOVAL_UI if args.show_remove else REMOVAL_UI if args.remove else EPISODE_REMOVAL_UI if args.episode_remove else SONGS_UI if args.songs else ALBUMS_UI if args.albums else ARTISTS_UI if args.artists else MUSIC_VIDEOS_UI if args.music_videos else PEOPLE_UI if args.people else EPISODES_UI if args.episodes else HELD_UI if args.hold
+    episodes = args.episodes or args.library_types or bool(args.episode_remove or episode_series)
+    hold = args.hold or args.library_types
+    test = (TYPED_LIBRARY_UI if args.library_types else MOVIE_PLAY_UI if args.movie_play else EPISODE_PLAY_UI if args.episode_play else EPISODE_SERIES_UI if args.episode_series else SHOW_REMOVAL_UI if args.show_remove else REMOVAL_UI if args.remove else EPISODE_REMOVAL_UI if args.episode_remove else SONGS_UI if args.songs else ALBUMS_UI if args.albums else ARTISTS_UI if args.artists else MUSIC_VIDEOS_UI if args.music_videos else PEOPLE_UI if args.people else EPISODES_UI if args.episodes else HELD_UI if args.hold
             else PAGING_UI if args.paging else SORT_UI if args.sort else UI)
     with TemporaryDirectory(prefix="moonfin-stock-jellyfin-favorite-rows-") as temporary:
         root = Path(temporary)
@@ -1039,18 +1061,23 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password, peer_password, verify = seed(address, args.sort, paging, args.hold, episodes, args.people,
+            if args.library_types:
+                print(f"Favorites fixture container={container} stockPort={urlsplit(address).port}", flush=True)
+            stock, password, peer_password, verify = seed(address, args.sort, paging, hold, episodes, args.people,
                                                           args.music_videos, args.artists, args.albums, args.songs,
                                                           removal=args.remove, episode_removal=args.episode_remove, show_removal=args.show_remove,
                                                           episode_series=episode_series, movie_play=args.movie_play,
-                                                          episode_play=args.episode_play)
+                                                          episode_play=args.episode_play, typed_library=args.library_types)
             with ThreadingHTTPServer(("127.0.0.1", 0), FavoritesRelay) as relay:
+                if args.library_types:
+                    print(f"Favorites fixture relayPort={relay.server_port}", flush=True)
                 relay.upstream, relay.fixture_key = urlsplit(address), secrets.token_urlsafe(24)
                 relay.viewer_id, relay.peer_id = stock["viewer"], stock["peer"]
                 relay.tokens, relay.viewer_tokens = set(), {}
                 relay.lock = Lock()
                 relay.released = Event()
-                relay.holds_page = args.hold
+                relay.holds_page = hold
+                relay.held_page_offset = 30 if args.library_types else 15
                 removal = stock.get("removal", {})
                 relay.refuse_first_removal = removal.get("refused", False)
                 relay.removal_item = removal.get("target")
@@ -1062,11 +1089,15 @@ def main():
                 relay.receipt = {key: [] for key in ("catalog", "favorites", "people", "artists", "transport",
                                                         "edl", "details", "shelves", "writes", "removalFlow", "showHierarchy", "episodeSeries")}
                 relay.receipt.update(held=False, heldChunks=0, released=False, heldConnectionClosed=False)
+                if args.library_types:
+                    relay.receipt.update(fixtureContainer=container, fixtureStockPort=urlsplit(address).port,
+                                         fixtureRelayPort=relay.server_port)
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 values = {
                     "URL": f"http://127.0.0.1:{relay.server_port}", "KEY": relay.fixture_key,
                     "PASSWORD": password, "PEER_PASSWORD": peer_password, "STOCK": json.dumps(stock),
+                    "TYPED_LIBRARY": "1" if args.library_types else "",
                 }
                 environment = dict(os.environ, **{f"TEST_RUNNER_MOONFIN_TV_FAVORITE_ROWS_{key}": value for key, value in values.items()})
                 readback = {}

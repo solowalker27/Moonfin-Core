@@ -440,13 +440,13 @@ struct JellyfinFolderBrowse {
         var nextOffset = 0
         var hasMore = false
 
-        func applying(directories: [MediaItem], media: MediaPage, offset: Int) -> Self {
+        func applying(directories: [MediaItem], media: MediaPage, offset: Int, pageSize: Int = MediaServer.pageSize) -> Self {
             let existing = offset == 0 ? [] : items
             var seen = Set(existing.map(\.id))
             let merged = existing + (directories + media.items).filter { seen.insert($0.id).inserted }
             let nextOffset = offset + media.items.count
             let hasMore = !media.items.isEmpty &&
-                (media.total.map { nextOffset < $0 } ?? (media.items.count >= MediaServer.pageSize))
+                (media.total.map { nextOffset < $0 } ?? (media.items.count >= pageSize))
             return Self(items: merged, nextOffset: nextOffset, hasMore: hasMore)
         }
     }
@@ -764,6 +764,39 @@ extension EnvironmentValues {
     @Entry var libraryGenreCollectionScope: LibraryGenreCollectionScope?
 }
 
+#if os(tvOS)
+enum TVFavoriteLibraryType: String, CaseIterable, Identifiable {
+    case all, movie, series, episode
+
+    static let pageSize = 30
+    var id: Self { self }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .all: "All"
+        case .movie: "Movies"
+        case .series: "TV Shows"
+        case .episode: "Episodes"
+        }
+    }
+
+    var mediaType: String? {
+        switch self {
+        case .all: nil
+        case .movie: "Movie"
+        case .series: "Series"
+        case .episode: "Episode"
+        }
+    }
+}
+
+struct TVFavoriteLibraryScope: Equatable {
+    let viewer: ServerSession
+    let profileRevision: UUID
+    let type: TVFavoriteLibraryType
+}
+#endif
+
 struct LibraryItemsView: View {
     let catalog: CatalogModel
     let library: MediaItem?
@@ -792,8 +825,11 @@ struct LibraryItemsView: View {
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @Environment(\.tvJellyfinFolderNavigation) private var folderNavigation
     @State private var tvFacetSearch: TVFacetSearch?
+    @State private var tvFavoriteType = TVFavoriteLibraryType.all
+    @State private var tvFavoriteDetailReturn: (id: String, query: Query)?
     private enum BrowseFocus: Hashable {
         case alphabet
+        case favoriteMediaType
         case genreLibraryScope
         case genres
         case options
@@ -954,6 +990,9 @@ struct LibraryItemsView: View {
         var folderProfileRevision: UUID?
         var genreGroupingProfileRevision: UUID?
         var collapsesGenreCollections = false
+        #if os(tvOS)
+        var favoriteScope: TVFavoriteLibraryScope?
+        #endif
     }
 
     private struct ScrollTarget: Equatable {
@@ -963,6 +1002,15 @@ struct LibraryItemsView: View {
     }
 
     private var title: String { genre?.name ?? studio?.name ?? library?.name ?? "Favorites" }
+
+    #if os(tvOS)
+    private var tvFavoriteScope: TVFavoriteLibraryScope? {
+        guard initialFilter == .favorite, library == nil, genre == nil, studio == nil,
+              !kidsModePolicy.enabled, let accounts, let viewer = catalog.server?.session,
+              viewer.kind == .jellyfin, accounts.active == viewer else { return nil }
+        return TVFavoriteLibraryScope(viewer: viewer, profileRevision: accounts.activeProfileRevision, type: tvFavoriteType)
+    }
+    #endif
     private var preferenceScope: LibraryBrowsingPreferences.Scope {
         .init(accountID: catalog.server?.session.accountID ?? "demo", libraryID: library?.id, genreID: genre?.id,
               restricted: kidsModePolicy.enabled, studioID: studio?.id)
@@ -1087,11 +1135,18 @@ struct LibraryItemsView: View {
             .restrictingVideoSources(to: videoSourceOptions)
             .restrictingSeriesStatus(to: seriesStatusOptions)
             .restrictingMyRating(to: myRatingOptions)
-        return Query(sort: effectiveSort, filters: filters, session: catalog.server?.session, libraryID: library?.id,
-                     genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled,
-                     folderMode: folderMode, folderProfileRevision: folderProfileRevision,
-                     genreGroupingProfileRevision: genreGroupingProfileRevision,
-                     collapsesGenreCollections: groupsTypedGenreCollections)
+        let base = Query(sort: effectiveSort, filters: filters, session: catalog.server?.session, libraryID: library?.id,
+                         genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled,
+                         folderMode: folderMode, folderProfileRevision: folderProfileRevision,
+                         genreGroupingProfileRevision: genreGroupingProfileRevision,
+                         collapsesGenreCollections: groupsTypedGenreCollections)
+        #if os(tvOS)
+        var scoped = base
+        scoped.favoriteScope = tvFavoriteScope
+        return scoped
+        #else
+        return base
+        #endif
     }
     private var alphabetApplies: Bool {
         folderMode?.directoriesFirst != true && LibraryAlphabet.applies(sort: effectiveSort, genreScope: genreScope)
@@ -1236,6 +1291,21 @@ struct LibraryItemsView: View {
                 }
                 #endif
                 #if os(tvOS)
+                .onChange(of: tvFavoriteType) { _, _ in
+                    tvFavoriteDetailReturn = nil
+                    proxy.scrollTo(browseTop, anchor: .top)
+                }
+                .task {
+                    guard let selection = tvFavoriteDetailReturn, selection.query == query,
+                          tvFavoriteScope != nil, visibleItems.contains(where: { $0.id == selection.id }) else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, selection.query == query, tvFavoriteDetailReturn?.id == selection.id else { return }
+                    proxy.scrollTo(selection.id, anchor: .center)
+                    await Task.yield()
+                    guard !Task.isCancelled, selection.query == query, tvFavoriteDetailReturn?.id == selection.id else { return }
+                    tvFavoriteDetailReturn = nil
+                    browseFocus = .title(selection.id)
+                }
                 .task(id: folderNavigation?.returnFocus) {
                     guard let navigation = folderNavigation, let request = navigation.returnFocus,
                           request.destinationID == library?.id,
@@ -1305,6 +1375,8 @@ struct LibraryItemsView: View {
             searchText = ""
             #if os(tvOS)
             tvFacetSearch = nil
+            tvFavoriteType = .all
+            tvFavoriteDetailReturn = nil
             #endif
             #if os(iOS)
             selectedLibraryCategory = nil
@@ -1403,6 +1475,21 @@ struct LibraryItemsView: View {
         }
         #endif
         #if os(tvOS)
+        if tvFavoriteScope != nil {
+            Menu {
+                Picker("Media Type", selection: $tvFavoriteType) {
+                    ForEach(TVFavoriteLibraryType.allCases) { type in
+                        Text(type.title).tag(type)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Label("Media Type", systemImage: "rectangle.3.group")
+            }
+            .accessibilityValue(Text(tvFavoriteType.title))
+            .accessibilityIdentifier("catalog.favorites.media-type")
+            .focused($browseFocus, equals: .favoriteMediaType)
+        }
         if let genreLibraryScopeMenu {
             genreLibraryScopeMenu.focused($browseFocus, equals: .genreLibraryScope)
         }
@@ -1546,6 +1633,13 @@ struct LibraryItemsView: View {
         }
     }
 
+    private var loadMoreButton: some View {
+        Button("Load More") { loadMore() }
+            .buttonStyle(.bordered)
+            .disabled(loading || jumpRequestID != nil)
+            .padding(.top)
+    }
+
     private var catalogScroll: some View {
         let visible = visibleItems
         #if os(iOS)
@@ -1557,6 +1651,10 @@ struct LibraryItemsView: View {
         return ScrollView {
             #if os(iOS)
             if showsGroupedResults || query.sort == .random {
+                Color.clear.frame(height: 0).accessibilityHidden(true).id(browseTop)
+            }
+            #elseif os(tvOS)
+            if tvFavoriteScope != nil {
                 Color.clear.frame(height: 0).accessibilityHidden(true).id(browseTop)
             }
             #endif
@@ -1594,10 +1692,17 @@ struct LibraryItemsView: View {
                 if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
             }
             if canLoadMore, loadedQuery == query, pendingSearch == nil {
-                Button("Load More") { loadMore() }
-                    .buttonStyle(.bordered)
-                    .disabled(loading || jumpRequestID != nil)
-                    .padding(.top)
+                #if os(tvOS)
+                if tvFavoriteScope?.type.mediaType != nil {
+                    loadMoreButton
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .focusSection()
+                } else {
+                    loadMoreButton
+                }
+                #else
+                loadMoreButton
+                #endif
             }
         }
         .contentMargins(.horizontal, CatalogLayout.inset, for: .scrollContent)
@@ -1675,6 +1780,14 @@ struct LibraryItemsView: View {
     #endif
 
     private func openFlatBrowseItem(_ item: MediaItem) {
+        #if os(tvOS)
+        if let scope = tvFavoriteScope, let type = scope.type.mediaType {
+            let current = query
+            guard loadedQuery == current, item.type == type,
+                  visibleItems.contains(where: { $0.id == item.id && $0.type == type }) else { return }
+            tvFavoriteDetailReturn = (item.id, current)
+        }
+        #endif
         if item.type == "BoxSet", groupsTypedGenreCollections {
             guard loadedQuery == query, visibleItems.contains(where: { $0.id == item.id && $0.type == "BoxSet" }),
                   let viewer = catalog.server?.session, let revision = genreGroupingProfileRevision,
@@ -2399,9 +2512,25 @@ struct LibraryItemsView: View {
         error = nil
         defer { if !Task.isCancelled { loading = false } }
         do {
+            let favorite: (page: MediaPage, limit: Int)?
+            #if os(tvOS)
+            if let scope = query.favoriteScope, scope.type.mediaType != nil {
+                guard scope == tvFavoriteScope, let server = catalog.server, server.session == scope.viewer else { return false }
+                let page = try await server.favoriteTitlePage(type: scope.type, offset: offset, sort: query.sort,
+                                                              filters: query.filters)
+                favorite = (page, TVFavoriteLibraryType.pageSize)
+            } else {
+                favorite = nil
+            }
+            #else
+            favorite = nil
+            #endif
             let directories: [MediaItem]
             let result: MediaPage
-            if let mode = query.folderMode {
+            if let favorite {
+                directories = []
+                result = favorite.page
+            } else if let mode = query.folderMode {
                 guard query.folderProfileRevision != nil, let server = catalog.server, let id = query.libraryID else { return false }
                 let includesSeriesProgress = seriesCardScope?.query == query
                 (directories, result) = try await JellyfinFolderBrowse(server: server).page(
@@ -2418,7 +2547,7 @@ struct LibraryItemsView: View {
             try Task.checkCancellation()
             guard query == self.query, search?.canApplyPage(to: activeSearch) ?? true, whileCurrent() else { return false }
             let contents = JellyfinFolderBrowse.Contents(items: items)
-                .applying(directories: directories, media: result, offset: offset)
+                .applying(directories: directories, media: result, offset: offset, pageSize: favorite?.limit ?? MediaServer.pageSize)
             items = contents.items
             loadedQuery = query
             nextOffset = contents.nextOffset
@@ -2432,6 +2561,7 @@ struct LibraryItemsView: View {
         }
         return false
     }
+
 }
 
 struct LibraryGroupByMenu: View {

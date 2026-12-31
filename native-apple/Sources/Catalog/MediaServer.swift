@@ -556,6 +556,35 @@ struct MediaServer: Sendable {
                            query: query + filter.queryItems(for: session.kind, browseFilters: browseFilters))
     }
 
+    #if os(tvOS)
+    func favoriteTitlePage(type: TVFavoriteLibraryType, offset: Int, sort: LibrarySort,
+                           filters: LibraryBrowseFilters) async throws -> MediaPage {
+        guard session.kind == .jellyfin, let itemType = type.mediaType, offset >= 0 else {
+            throw MediaServerError.invalidURL
+        }
+        guard !session.userID.isEmpty, !session.token.isEmpty else { throw MediaServerError.http(401) }
+        var filters = filters
+        filters.favoritesOnly = true
+        var request = try request(for: .items(parentID: nil, startIndex: offset, sort: sort,
+                                              filter: .favorite, browseFilters: filters))
+        guard let url = request.url, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw MediaServerError.invalidURL
+        }
+        var query = (components.queryItems ?? []).filter { $0.name != "Limit" }
+        query += [URLQueryItem(name: "Limit", value: String(TVFavoriteLibraryType.pageSize)),
+                  URLQueryItem(name: "IncludeItemTypes", value: itemType),
+                  URLQueryItem(name: "EnableUserData", value: "true")]
+        components.queryItems = query
+        guard let target = components.url else { throw MediaServerError.invalidURL }
+        request.url = target
+        let page = try JSONDecoder().decode(MediaPage.self, from: await send(request))
+        guard page.items.allSatisfy({ $0.type == itemType && $0.userData?.isFavorite == true }) else {
+            throw MediaServerError.invalidResponse
+        }
+        return page
+    }
+    #endif
+
     func page(_ endpoint: Endpoint, timeout: TimeInterval? = nil) async throws -> MediaPage {
         var request = try request(for: endpoint)
         if let timeout { request.timeoutInterval = timeout }

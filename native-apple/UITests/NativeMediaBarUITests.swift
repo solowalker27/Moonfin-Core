@@ -5730,6 +5730,246 @@ final class NativeMediaBarUITests: XCTestCase {
         try await stockJellyfinFavoriteRows(sortsRows: false)
     }
 
+    // FavoritesScreen._buildTabs scopes the ordinary Favorites grid by the selected media type.
+    @MainActor
+    func testStockJellyfinAppleTVTypesAndPagesTheFavoritesLibrary() async throws {
+        struct Stock: Decodable {
+            let target: String
+            let actorSeries: String
+            let peerFavorites: [String]
+            let typedLibrary: [String: [String: [String]]]
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable {
+                let role: String
+                let event: String
+                let authorized: Bool
+                let status: Int
+                let types: String?
+                let limit: Int
+                let offset: Int
+                let sort: String?
+                let direction: String?
+                let recursive: String?
+                let total: Int?
+                let ids: [String]
+            }
+            struct Detail: Decodable {
+                let item: String
+                let authorized: Bool
+                let status: Int
+            }
+            let favorites: [Page]
+            let details: [Detail]
+            let transport: [Detail]
+            let writes: [Detail]
+            let held: Bool
+            let heldChunks: Int
+            let released: Bool
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_FAVORITE_ROWS_"
+        guard environment[prefix + "TYPED_LIBRARY"] == "1", let raw = environment[prefix + "URL"],
+              let address = URL(string: raw), address.host() == "127.0.0.1", let key = environment[prefix + "KEY"],
+              let fixture = environment[prefix + "STOCK"] else {
+            throw XCTSkip("Run the stock Apple TV typed Favorites library fixture.")
+        }
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        func exactIDs(_ type: String, _ sort: String) throws -> [String] {
+            try XCTUnwrap(stock.typedLibrary[type]?[sort])
+        }
+        func state(releasing: Bool = false) async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: releasing ? "fixture/release" : "fixture/state"))
+            if releasing { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func observe(_ reason: String, until ready: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var receipt = try await state()
+            while !ready(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                receipt = try await state()
+            }
+            XCTAssertTrue(ready(receipt), reason)
+            return receipt
+        }
+        func page(_ kind: String, sort: String, offset: Int, expected: [String]) async throws {
+            let snapshot = try await observe("The current viewer receives the exact \(kind) Favorites page for \(sort) at \(offset).") {
+                $0.favorites.contains { $0.event == "library" && $0.types == kind && $0.role == "primary"
+                    && $0.authorized && $0.status == 200 && $0.offset == offset && $0.limit == 30
+                    && $0.sort == sort && $0.recursive == "true" && $0.total == expected.count
+                    && $0.direction == (sort == "SortName" ? "Ascending" : "Descending")
+                    && $0.ids == Array(expected.dropFirst(offset).prefix(30)) }
+            }
+            XCTAssertTrue(snapshot.transport.isEmpty && snapshot.writes.isEmpty)
+        }
+
+        let remote = XCUIRemote.shared
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let libraryTab = app.navigationBars["Libraries"].firstMatch
+        let destination = app.navigationBars["Favorites"].firstMatch
+        let favorites = app.cells["Favorites"].firstMatch
+        let kind = app.buttons["catalog.favorites.media-type"].firstMatch
+        let options = app.buttons["catalog.view-options"].firstMatch
+        let alphabet = app.buttons["catalog.alphabet.jump"].firstMatch
+        let details = app.navigationBars["Details"].firstMatch
+        let footer = app.buttons["Load More"].firstMatch
+
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        func focused(_ item: XCUIElement) -> Bool {
+            guard item.exists, item.frame.intersects(app.frame) else { return false }
+            if item.hasFocus || item.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) { return true }
+            let cell = app.cells.containing(item.elementType, identifier: item.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func moveToHeader(_ target: XCUIElement) {
+            let header = [kind, options, alphabet]
+            for _ in 0..<20 where !header.contains(where: focused) { remote.press(.up) }
+            for _ in 0..<6 where !focused(target) {
+                guard let current = header.first(where: focused) else { break }
+                remote.press(current.frame.midX < target.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(focused(target), app.debugDescription)
+        }
+        func menuFocused(_ label: String) -> Bool {
+            guard let snapshot = try? app.snapshot() else { return false }
+            func contains(_ node: any XCUIElementSnapshot) -> Bool {
+                node.label == label || node.identifier == label || node.children.contains(where: contains)
+            }
+            var pending: [(any XCUIElementSnapshot, (any XCUIElementSnapshot)?)] = [(snapshot, nil)]
+            while let (node, parentCell) = pending.popLast() {
+                let cell = node.elementType == .cell ? node : parentCell
+                if node.hasFocus && (contains(node) || (cell.map(contains) ?? false)) { return true }
+                pending.append(contentsOf: node.children.map { ($0, cell) })
+            }
+            return false
+        }
+        func chooseMenuChoice(_ label: String) {
+            XCTAssertTrue(app.descendants(matching: .any)[label].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<10 where !menuFocused(label) { remote.press(.down) }
+            for _ in 0..<10 where !menuFocused(label) { remote.press(.up) }
+            XCTAssertTrue(menuFocused(label), app.debugDescription)
+            remote.press(.select)
+        }
+        func chooseKind(_ label: String) {
+            moveToHeader(kind)
+            remote.press(.select)
+            chooseMenuChoice(label)
+            XCTAssertEqual(kind.value as? String, label, app.debugDescription)
+        }
+        func loadMovieContinuation() {
+            for _ in 0..<24 where !focused(footer) { remote.press(.down) }
+            if !focused(footer), footer.exists {
+                for _ in 0..<9 where !focused(footer) { remote.press(.right) }
+                for _ in 0..<9 where !focused(footer) { remote.press(.left) }
+            }
+            XCTAssertTrue(focused(footer), app.debugDescription)
+            remote.press(.select)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15))
+        for _ in 0..<16 where ![home, libraries, settings].contains(where: focused) { remote.press(.up) }
+        for _ in 0..<6 where !focused(libraries) { remote.press(.right) }
+        XCTAssertTrue(focused(libraries), app.debugDescription)
+        if !libraryTab.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(libraryTab.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<18 where !focused(favorites) { remote.press(.down) }
+        XCTAssertTrue(focused(favorites), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(destination.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(kind.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(kind.value as? String, "All")
+        _ = try await observe("All preserves the existing recursive stock Favorites query.") {
+            $0.favorites.contains { $0.role == "primary" && $0.authorized && $0.status == 200
+                && $0.types == nil && $0.limit == 60 && $0.offset == 0 && $0.recursive == "true" }
+        }
+
+        let movies = try exactIDs("Movie", "title")
+        let episodes = try exactIDs("Episode", "title")
+        let shows = try exactIDs("Series", "title")
+        let episode = try XCTUnwrap(episodes.first)
+        let episodeCard = card(episode)
+        chooseKind("Movies")
+        try await page("Movie", sort: "SortName", offset: 0, expected: movies)
+        XCTAssertFalse(card(stock.actorSeries).exists || episodeCard.exists, app.debugDescription)
+        loadMovieContinuation()
+        _ = try await observe("Stock holds the genuine second Movie page.") { $0.held && $0.heldChunks > 0 }
+
+        chooseKind("Episodes")
+        try await page("Episode", sort: "SortName", offset: 0, expected: episodes)
+        _ = try await state(releasing: true)
+        _ = try await observe("The held Movie reply completes after the explicit release.") { $0.released }
+        XCTAssertTrue(episodeCard.waitForExistence(timeout: 8), app.debugDescription)
+        for id in movies.suffix(2) { XCTAssertFalse(card(id).exists, app.debugDescription) }
+        XCTAssertEqual(kind.value as? String, "Episodes")
+        moveToHeader(kind)
+        for _ in 0..<3 where !focused(episodeCard) { remote.press(.down) }
+        for _ in 0..<6 where !focused(episodeCard) { remote.press(.left) }
+        XCTAssertTrue(focused(episodeCard), app.debugDescription)
+        let before = try await state()
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await observe("The short Select loads only the exact authorized Favorite Episode Details.") {
+            $0.details.dropFirst(before.details.count).contains { $0.item == episode && $0.authorized && $0.status == 200 }
+        }
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8) && destination.exists, app.debugDescription)
+        let restore = NSPredicate { _, _ in focused(episodeCard) }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restore, object: nil)], timeout: 8),
+                       .completed, app.debugDescription)
+        XCTAssertEqual(kind.value as? String, "Episodes")
+
+        chooseKind("TV Shows")
+        try await page("Series", sort: "SortName", offset: 0, expected: shows)
+        XCTAssertFalse(episodeCard.exists || card(stock.target).exists, app.debugDescription)
+        moveToHeader(options)
+        remote.press(.select)
+        chooseMenuChoice("Sort By")
+        chooseMenuChoice("Date Added")
+        if !app.descendants(matching: .any)["Sort By"].firstMatch.waitForNonExistence(timeout: 1) {
+            remote.press(.menu)
+        }
+        let newestShows = try exactIDs("Series", "added")
+        try await page("Series", sort: "DateCreated", offset: 0, expected: newestShows)
+        chooseKind("Movies")
+        let newestMovies = try exactIDs("Movie", "added")
+        try await page("Movie", sort: "DateCreated", offset: 0, expected: newestMovies)
+        loadMovieContinuation()
+        try await page("Movie", sort: "DateCreated", offset: 30, expected: newestMovies)
+        for id in stock.peerFavorites { XCTAssertFalse(card(id).exists, app.debugDescription) }
+        chooseKind("All")
+        func newestAllPage(_ page: Receipt.Page) -> Bool {
+            page.types == nil && page.role == "primary" && page.authorized && page.status == 200
+                && page.offset == 0 && page.limit == 60 && page.sort == "DateCreated"
+        }
+        let all = try await observe("All returns to the same viewer's original Favorites scope with the chosen sort.") {
+            $0.favorites.contains(where: newestAllPage)
+        }
+        let firstAllID = try XCTUnwrap(all.favorites.last(where: newestAllPage)?.ids.first)
+        let firstAllCard = card(firstAllID)
+        XCTAssertTrue(firstAllCard.waitForExistence(timeout: 8), app.debugDescription)
+        moveToHeader(kind)
+        for _ in 0..<3 where !focused(firstAllCard) { remote.press(.down) }
+        for _ in 0..<6 where !focused(firstAllCard) { remote.press(.left) }
+        XCTAssertTrue(focused(firstAllCard), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(destination.waitForNonExistence(timeout: 8) && libraryTab.exists, app.debugDescription)
+        let final = try await state()
+        XCTAssertTrue(final.transport.isEmpty && final.writes.isEmpty)
+        XCTAssertFalse(final.details.contains { stock.peerFavorites.contains($0.item) })
+        XCTAssertFalse(app.playerCloseControl.exists)
+        print("Apple TV typed Favorites verified exact category, same-card Back, stale page cancellation and shared Date Added sorting.")
+    }
+
     @MainActor
     func testStockJellyfinFavoriteRowsSortBothTypedShelves() async throws {
         try await stockJellyfinFavoriteRows(sortsRows: true)
