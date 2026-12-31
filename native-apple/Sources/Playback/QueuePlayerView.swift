@@ -64,6 +64,9 @@ final class AlbumBrowsing {
     var selection: Selection?
     var command: Command?
     var stopRejected = false
+    #if os(tvOS)
+    var lyricsReturnPlaybackID: UUID?
+    #endif
 
     init(presentationID: UUID, owner: ServerSession, revision: UUID) {
         self.presentationID = presentationID
@@ -148,8 +151,8 @@ struct QueuePlayerView: View {
     @State private var stillWatching = StillWatchingState()
     #if os(iOS)
     @State private var stillWatchingSheetAnswer: Bool?
-    @State private var showsMusicLyrics = false
     #endif
+    @State private var showsMusicLyrics = false
     @State private var showsQueue = false
     @State private var playlistQueueStop: (playbackID: UUID, perform: NativePlayerView.QueueSelectionStop)?
     @State private var queueSelectionStopRejected = false
@@ -299,8 +302,7 @@ struct QueuePlayerView: View {
         .task(id: albumBrowsing?.scope.command?.id) {
             if let albumBrowsing { await performAlbumCommand(albumBrowsing) }
         }
-        #if os(iOS)
-        .sheet(isPresented: $showsMusicLyrics) {
+        .sheet(isPresented: $showsMusicLyrics, onDismiss: restoreMusicLyricsFocus) {
             NavigationStack {
                 if let player = musicLyricsPlayer, let client = PlaybackLyricsClient(playback: player.request) {
                     let playbackID = queue.playbackID
@@ -318,25 +320,51 @@ struct QueuePlayerView: View {
                         }
                 }
             }
+            #if os(tvOS)
+            .onExitCommand { showsMusicLyrics = false }
+            #endif
         }
         .onChange(of: albumBrowsing?.authorizes() == true) { _, authorized in
             if !authorized { showsMusicLyrics = false }
         }
+        #if os(tvOS)
+        .onChange(of: canKeepTVAlbumLyrics) { _, canKeep in
+            if !canKeep { showsMusicLyrics = false }
+        }
         #endif
     }
 
-    #if os(iOS)
+    private func restoreMusicLyricsFocus() {
+        #if os(tvOS)
+        guard musicLyricsPlayer != nil else { return }
+        albumBrowsing?.scope.lyricsReturnPlaybackID = queue.playbackID
+        #endif
+    }
+
+    #if os(tvOS)
+    private var canKeepTVAlbumLyrics: Bool {
+        guard let browsing = albumBrowsing, authorizesAlbumTransport(), !browsing.isMinimized else { return false }
+        if queue.didFinishCurrent && queue.nextUp == nil && !waitsForAlbumRepeat { return false }
+        guard browsing.scope.playbackID == queue.playbackID, let player = browsing.scope.player else { return true }
+        return player.installedJellyfinMusicSourceIsDirectPlay != false
+    }
+    #endif
+
     private var musicLyricsPlayer: NativePlayerSession? {
         guard !isClosing, authorizesAutomation(), let albumBrowsing,
               albumBrowsing.authorizes(), !albumBrowsing.isMinimized, albumBrowsing.scope.playbackID == queue.playbackID,
               let player = albumBrowsing.scope.player, !player.isLoading, !player.isFinished,
               player.request.id == queue.current.id, player.request.matchesServerSession(albumBrowsing.scope.owner) else { return nil }
+        #if os(tvOS)
+        guard canKeepTVAlbumLyrics, player.installedJellyfinMusicSourceIsDirectPlay == true else { return nil }
+        #endif
         return player
     }
-    #endif
 
     private func musicLyricsAction(for request: PlaybackRequest, playbackID: UUID) -> (() -> Void)? {
-        #if os(iOS)
+        #if os(tvOS)
+        guard musicLyricsPlayer != nil else { return nil }
+        #endif
         guard let albumBrowsing, albumBrowsing.authorizes(), request.matchesServerSession(albumBrowsing.scope.owner),
               request.serverKind == .jellyfin, request.isAudio, !request.isAudiobook,
               request.localURL == nil, !request.isLive else { return nil }
@@ -344,9 +372,6 @@ struct QueuePlayerView: View {
             guard queue.playbackID == playbackID, musicLyricsPlayer != nil else { return }
             showsMusicLyrics = true
         }
-        #else
-        return nil
-        #endif
     }
 
     private func albumSelection(_ browsing: AlbumBrowsingPlaybackActions) -> AlbumBrowsing.Selection {

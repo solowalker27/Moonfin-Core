@@ -52,7 +52,7 @@ def group_rows(client):
 
 
 def stock(cleanup, viewer_name=VIEWER, first_track_duration=150, *, remaining_track_duration=150,
-          chaptered_first_track=False, encoded_album=False):
+          chaptered_first_track=False, encoded_album=False, prepare_media=None, resources=None):
     root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="moonfin-stock-syncplay-album-")))
     album_folder = root / "media" / ARTIST / ALBUM
     album_folder.mkdir(parents=True)
@@ -76,6 +76,8 @@ def stock(cleanup, viewer_name=VIEWER, first_track_duration=150, *, remaining_tr
                         "-metadata", f"artist={ARTIST}", "-metadata", f"album_artist={ARTIST}",
                         "-metadata", f"album={ALBUM}", "-metadata", f"track={number}/3", *media_format,
                         str(album_folder / f"{number:02d} - {title}.{extension}")], check=True)
+    if prepare_media is not None:
+        prepare_media(album_folder)
     docker = LEAVE["docker"]
     container = docker("run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
         "--mount", f"type=bind,source={root / 'config'},target=/config",
@@ -84,6 +86,9 @@ def stock(cleanup, viewer_name=VIEWER, first_track_duration=150, *, remaining_tr
         "ghcr.io/jellyfin/jellyfin:12.4")
     cleanup.callback(docker, "stop", container)
     address = "http://" + docker("port", container, "8096/tcp")
+    if resources is not None:
+        resources.update(container=container, temporary=str(root), stockPort=urlsplit(address).port)
+        print("Owned stock album resources: " + json.dumps(resources), flush=True)
     admin = LEAVE["LIVE"]["Jellyfin"](address)
     LEAVE["DVR"]["initialize_server"](admin, secrets.token_urlsafe(18))
     admin.add_library(MUSIC_LIBRARY, "music", "/media")

@@ -137,6 +137,7 @@ struct NativePlayerView: View {
     @State private var handledTVMarkerRemote = false
     @FocusState private var tvMarkerFocused: Bool
     @FocusState private var tvAlbumTransportFocus: PlaybackQueue.AdjacentDirection?
+    @FocusState private var tvAlbumLyricsFocused: Bool
     @State private var restoredTVAlbumTransportFocus: UUID?
     @State private var liveChannelFavorite = LiveTVChannelFavoriteCoordinator()
     private var tvSecondarySubtitlePreferences = TVSecondarySubtitlePreferences()
@@ -1169,6 +1170,20 @@ struct NativePlayerView: View {
                     if let client = PlaybackLyricsClient(playback: session.request) {
                         PlaybackLyricsButton(client: client, session: session,
                                              usesNavigationLink: usesNativeMusicLyrics, open: onOpenMusicLyrics)
+                            #if os(tvOS)
+                            .focused($tvAlbumLyricsFocused)
+                            .task(id: albumBrowsing?.scope.lyricsReturnPlaybackID) {
+                                guard let albumBrowsing, let playbackID = albumBrowsingPlaybackID,
+                                      albumBrowsing.scope.lyricsReturnPlaybackID == playbackID,
+                                      albumBrowsing.scope.player === session, albumBrowsing.authorizes(),
+                                      onOpenMusicLyrics != nil else { return }
+                                await Task.yield()
+                                guard !Task.isCancelled, albumBrowsing.scope.lyricsReturnPlaybackID == playbackID,
+                                      albumBrowsing.scope.player === session, albumBrowsing.authorizes() else { return }
+                                tvAlbumLyricsFocused = true
+                                albumBrowsing.scope.lyricsReturnPlaybackID = nil
+                            }
+                            #endif
                     }
                     if !showsNowPlaying {
                         Text(session.request.title)

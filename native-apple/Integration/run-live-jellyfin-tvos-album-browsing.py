@@ -22,6 +22,11 @@ REPEAT_SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleT
 MANUAL_SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVManuallyStepsTheExactOrdinaryAlbumOccurrences"
 CHAPTER_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVAlbumTransportStepsExactEmbeddedChaptersBeforeOccurrences"
 ENCODED_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVEncodedAlbumAwaitsBothRetirementReceipts"
+LYRICS_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVKeepsAlbumLyricsOpenAcrossTheExactNaturalTrackChange"
+LYRIC_LINES = [
+    ("An amber clock counts slowly.", "The empty hall answers with light."),
+    ("A paper boat passes the gate.", "The garden path is clear."),
+]
 START = "/Sessions/Playing"
 STOP = START + "/Stopped"
 ENCODER = "/Videos/ActiveEncodings"
@@ -154,6 +159,56 @@ class EncodedAlbumRelay(BrowsingRelay):
         super().observe_response(path, query, body, status)
 
 
+class AlbumLyricsRelay(BrowsingRelay):
+    def exchange(self):
+        if urlsplit(self.path).path == "/fixture/release-lyrics":
+            if self.command != "POST" or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+                return self.reply(404)
+            self.server.release_lyrics.set()
+            return self.reply(200, json.dumps(self.server.snapshot()).encode())
+        return super().exchange()
+
+    do_POST = exchange
+
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        path = urlsplit(self.path).path
+        if self.command == "GET" and path.startswith("/Audio/") and path.endswith("/Lyrics"):
+            item = path.split("/")[2]
+            authorized = self.authorized()
+            if status == 200 and authorized and item == self.server.lyrics_successor:
+                with self.server.lock:
+                    self.server.receipt["awaitingSuccessorLyrics"] = True
+                if not self.server.release_lyrics.wait(timeout=25):
+                    status, body = 503, b""
+            with self.server.lock:
+                self.server.receipt["lookups"].append(dict(item=item, status=status, authorized=authorized))
+        return super().reply(status, body, content_type, headers)
+
+
+def write_album_lyrics(album_folder):
+    first, = album_folder.glob("01 - *.m4a")
+    second, = album_folder.glob("02 - *.m4a")
+    first.with_suffix(".lrc").write_text(f"[00:00.00]{LYRIC_LINES[0][0]}\n[00:18.00]{LYRIC_LINES[0][1]}\n", encoding="utf-8")
+    second.with_suffix(".txt").write_text("\n".join(LYRIC_LINES[1]) + "\n", encoding="utf-8")
+
+
+def verify_stock_album_lyrics(album_fixture, admin, viewer, tracks):
+    def available():
+        try:
+            first = viewer.request(f"/Audio/{tracks[0]['Id']}/Lyrics")["Lyrics"]
+            second = viewer.request(f"/Audio/{tracks[1]['Id']}/Lyrics")["Lyrics"]
+        except RuntimeError:
+            return False
+        return ([line["Text"] for line in first] == list(LYRIC_LINES[0])
+                and [line.get("Start") for line in first] == [0, 180_000_000]
+                and [line["Text"].strip() for line in second if line["Text"].strip()] == list(LYRIC_LINES[1])
+                and all(line.get("Start") is None for line in second))
+
+    if not available():
+        admin.request("/Library/Refresh", "POST")
+        album_fixture["QUEUE"]["wait_for"](available, "Stock did not index the exact timed and untimed album lyric sidecars.", timeout=45)
+
+
 def exact_stock_tone(viewer, item):
     request = Request(viewer.address + f"/Audio/{item}/stream.m4a?Static=true",
                       headers={"Authorization": viewer.authorization})
@@ -200,6 +255,7 @@ def main():
     scenario.add_argument("--manual", action="store_true")
     scenario.add_argument("--chapters", action="store_true")
     scenario.add_argument("--encoded", action="store_true")
+    scenario.add_argument("--lyrics", action="store_true")
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
@@ -207,18 +263,24 @@ def main():
         durations = dict(first_track_duration=60, remaining_track_duration=7) if args.repeat else {}
         if args.encoded:
             durations = dict(first_track_duration=75, remaining_track_duration=19)
+        resources = {} if args.lyrics else None
+        if args.lyrics:
+            durations = dict(first_track_duration=48, remaining_track_duration=100)
         admin, address, viewer, viewer_id, _, _, _, library, album, tracks = album_fixture["stock"](
-            cleanup, VIEWER, chaptered_first_track=args.chapters, encoded_album=args.encoded, **durations)
+            cleanup, VIEWER, chaptered_first_track=args.chapters, encoded_album=args.encoded,
+            prepare_media=write_album_lyrics if args.lyrics else None, resources=resources, **durations)
+        if args.lyrics:
+            verify_stock_album_lyrics(album_fixture, admin, viewer, tracks)
         tone = exact_stock_tone(viewer, tracks[0]["Id"]) if not args.encoded else None
         token = re.search(r'\bToken="([^"]+)"', viewer.authorization)[1]
-        handler = EncodedAlbumRelay if args.encoded else BrowsingRelay
+        handler = EncodedAlbumRelay if args.encoded else AlbumLyricsRelay if args.lyrics else BrowsingRelay
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
         relay.upstream = urlsplit(address)
         relay.viewer_id = viewer_id
         relay.fixture_key = secrets.token_urlsafe(24)
         relay.tokens = {token}
         relay.lock = Lock()
-        relay.repeat_stop_item = tracks[0]["Id"] if args.chapters else tracks[-1]["Id"] if args.repeat else None
+        relay.repeat_stop_item = tracks[0]["Id"] if args.chapters or args.lyrics else tracks[-1]["Id"] if args.repeat else None
         relay.release_repeat_stop = Event()
         relay.manual_stop_item = tracks[0]["Id"] if args.manual else None
         relay.refuse_manual_stop = Event()
@@ -234,6 +296,15 @@ def main():
         if args.manual:
             relay.receipt["manualStopAttempts"] = 0
         suite = CHAPTER_TEST if args.chapters else MANUAL_SUITE if args.manual else REPEAT_SUITE if args.repeat else SUITE
+        if args.lyrics:
+            suite = LYRICS_TEST
+            relay.lyrics_successor = tracks[1]["Id"]
+            relay.release_lyrics = Event()
+            resources["relayPort"] = relay.server_port
+            print("Owned album Lyrics resources: " + json.dumps(resources), flush=True)
+            relay.receipt.update(resources=resources, heldRepeatStop=False, awaitingSuccessorLyrics=False, lookups=[])
+            for track, lines in zip(relay.receipt["tracks"], [*LYRIC_LINES, ()]):
+                track["lines"] = lines
         if args.encoded:
             suite = ENCODED_TEST
             relay.encoder_phase = "allow"
@@ -252,6 +323,9 @@ def main():
         thread.start()
         cleanup.callback(thread.join)
         cleanup.callback(relay.shutdown)
+        if args.lyrics:
+            cleanup.callback(relay.release_lyrics.set)
+            cleanup.callback(relay.release_repeat_stop.set)
         relay_url = f"http://127.0.0.1:{relay.server_port}"
         env = dict(os.environ, TEST_RUNNER_MOONFIN_TV_ALBUM_BROWSING_URL=relay_url,
                    TEST_RUNNER_MOONFIN_TV_ALBUM_BROWSING_USER=viewer_id, TEST_RUNNER_MOONFIN_TV_ALBUM_BROWSING_KEY=relay.fixture_key,

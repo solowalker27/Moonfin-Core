@@ -340,6 +340,11 @@ final class NativePlayerSession {
     var offersTVAlbumRepeat: Bool {
         isExactJellyfinMusicDirectPlay || offersTVEncodedAlbumTransport || isRetiringTVAlbumEncoder
     }
+
+    var installedJellyfinMusicSourceIsDirectPlay: Bool? {
+        guard !isLoading, !isFinished, player.currentItem != nil, let stream else { return nil }
+        return isExactJellyfinMusicDirectStream(stream)
+    }
     #endif
 
     var isExactJellyfinMusicDirectPlay: Bool {

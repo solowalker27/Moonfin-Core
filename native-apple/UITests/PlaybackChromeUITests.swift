@@ -6699,6 +6699,181 @@ extension XCUIApplication {
 }
 @MainActor
 final class TVJellyfinAlbumBrowsingUITests: XCTestCase {
+    func testAppleTVKeepsAlbumLyricsOpenAcrossTheExactNaturalTrackChange() async throws {
+        struct Receipt: Decodable {
+            struct Track: Decodable {
+                let id: String
+                let title: String
+                let lines: [String]
+            }
+            struct Lookup: Decodable {
+                let item: String
+                let status: Int
+                let authorized: Bool
+            }
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+                let method: String?
+                let paused: Bool?
+            }
+            let album: String
+            let tracks: [Track]
+            let lookups: [Lookup]
+            let heldRepeatStop: Bool
+            let awaitingSuccessorLyrics: Bool
+            let events: [Event]
+            let unexpectedWrites: [String]
+
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var stops: [Event] { events.filter { $0.path == "/Sessions/Playing/Stopped" } }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_TV_ALBUM_BROWSING_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let user = env["MOONFIN_TV_ALBUM_BROWSING_USER"], let key = env["MOONFIN_TV_ALBUM_BROWSING_KEY"] else {
+            throw XCTSkip("Use the disposable Apple TV Jellyfin album Lyrics stock fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+
+        func fixture(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            if action != "state" { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode
+            if action == "release-repeat-stop" {
+                XCTAssertEqual(status, 204)
+                return try await fixture()
+            }
+            XCTAssertEqual(status, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func observe(_ description: String, seconds: Int = 15, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            var receipt = try await fixture()
+            while !predicate(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                receipt = try await fixture()
+            }
+            XCTAssertTrue(predicate(receipt), description + " " + app.debugDescription)
+            return receipt
+        }
+
+        let stock = try await fixture()
+        XCTAssertEqual(stock.tracks.count, 3)
+        let first = stock.tracks[0]
+        let second = stock.tracks[1]
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address)|\(user)", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-resumePlayback", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focus(_ target: XCUIElement) -> Bool {
+            target.exists && (target.hasFocus || target.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus) ||
+                app.cells.containing(target.elementType, identifier: target.identifier).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func select(_ target: XCUIElement, moves: [XCUIRemote.Button] = [], file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription, file: file, line: line)
+            for move in moves where !focus(target) { remote.press(move) }
+            XCTAssertTrue(focus(target), app.debugDescription, file: file, line: line)
+            remote.press(.select)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        select(app.buttons["catalog.item." + stock.album].firstMatch, moves: [.down, .down, .down, .right, .left, .up, .down])
+        select(app.buttons["detail.play-container"].firstMatch, moves: [.down, .left, .left, .up])
+        let lyricsAction = app.buttons["playback.lyrics"].firstMatch
+        let closePlayer = app.buttons["playback-close"].firstMatch
+        let controls = [app.buttons["playback.information.open"].firstMatch, lyricsAction,
+                        app.buttons["playback.music.previous"].firstMatch, app.buttons["playback.music.next"].firstMatch,
+                        app.buttons["playback.music.repeat"].firstMatch, app.buttons["playback.queue"].firstMatch, closePlayer]
+        func selectPlayerAction(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            for move in [XCUIRemote.Button.up, .up, .up, .down, .up] where !controls.contains(where: focus) {
+                remote.press(move)
+            }
+            for _ in controls.indices where !focus(target) {
+                guard let focusedAction = controls.first(where: focus) else { break }
+                remote.press(focusedAction.frame.midX < target.frame.midX ? .right : .left)
+            }
+            select(target, file: file, line: line)
+        }
+
+        let started = try await observe("The exact first track reports one natural Direct Play start.") {
+            $0.starts.count == 1 && $0.starts[0].item == first.id
+        }
+        let firstSession = try XCTUnwrap(started.starts.first?.session)
+        selectPlayerAction(lyricsAction)
+        let panel = app.navigationBars["Lyrics"].firstMatch
+        let firstLine = app.buttons[try XCTUnwrap(first.lines.first)].firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(firstLine.waitForExistence(timeout: 8), app.debugDescription)
+
+        let held = try await observe("The original audio reaches its natural end before its exact Stop is acknowledged.", seconds: 60) {
+            $0.heldRepeatStop
+        }
+        XCTAssertEqual(held.starts.map(\.item), [first.id])
+        XCTAssertTrue(held.stops.isEmpty)
+        XCTAssertEqual(held.lookups.map(\.item), [first.id])
+        XCTAssertTrue(panel.exists, app.debugDescription)
+        XCTAssertFalse(firstLine.exists, app.debugDescription)
+        _ = try await fixture("release-repeat-stop")
+
+        let transitioning = try await observe("The exact next track and its held Lyrics lookup arrive without reopening the panel.") {
+            $0.awaitingSuccessorLyrics && $0.starts.count == 2
+        }
+        XCTAssertEqual(transitioning.starts.map(\.item), [first.id, second.id])
+        XCTAssertTrue(transitioning.starts.allSatisfy { $0.authorized && $0.status == 204 && $0.method == "DirectPlay" })
+        let secondSession = try XCTUnwrap(transitioning.starts.last?.session)
+        XCTAssertNotEqual(firstSession, secondSession)
+        XCTAssertEqual(transitioning.stops.count, 1)
+        XCTAssertEqual(transitioning.stops.first?.item, first.id)
+        XCTAssertEqual(transitioning.stops.first?.session, firstSession)
+        XCTAssertEqual(transitioning.stops.first?.status, 204)
+        let firstStopIndex = try XCTUnwrap(transitioning.events.firstIndex { $0.path == "/Sessions/Playing/Stopped" })
+        let nextStartIndex = try XCTUnwrap(transitioning.events.firstIndex { $0.path == "/Sessions/Playing" && $0.item == second.id })
+        XCTAssertLessThan(firstStopIndex, nextStartIndex)
+        XCTAssertTrue(panel.exists, app.debugDescription)
+        XCTAssertFalse(firstLine.exists)
+        for line in second.lines { XCTAssertFalse(app.staticTexts[line].exists) }
+        _ = try await fixture("release-lyrics")
+
+        for line in second.lines {
+            XCTAssertTrue(app.staticTexts[line].waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(app.buttons[line].exists)
+        }
+        let flowing = try await observe("The exact successor’s clock keeps advancing inside Lyrics.") { receipt in
+            receipt.events.contains { $0.path == "/Sessions/Playing/Progress" && $0.item == second.id &&
+                $0.session == secondSession && $0.authorized && $0.paused == false && ($0.ticks ?? 0) > 0 }
+        }
+        XCTAssertEqual(flowing.lookups.map(\.item), [first.id, second.id])
+        XCTAssertTrue(flowing.lookups.allSatisfy { $0.authorized && $0.status == 200 })
+
+        remote.press(.menu)
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(closePlayer.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(lyricsAction.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let returned = try await fixture()
+        XCTAssertEqual(returned.stops.count, 1)
+        XCTAssertEqual(returned.starts.count, 2)
+
+        selectPlayerAction(closePlayer)
+        XCTAssertTrue(closePlayer.waitForNonExistence(timeout: 8), app.debugDescription)
+        let closed = try await observe("Close accepts precisely one Stop for the successor.") { $0.stops.count == 2 }
+        XCTAssertEqual(closed.stops.map(\.session), [firstSession, secondSession])
+        XCTAssertEqual(closed.stops.map(\.item), [first.id, second.id])
+        XCTAssertTrue(closed.stops.allSatisfy { $0.authorized && $0.status == 204 })
+        XCTAssertEqual(closed.starts.count, 2)
+        XCTAssertTrue(closed.unexpectedWrites.isEmpty)
+    }
+
     func testAppleTVStandaloneSongDetailsRetainsOnlyTheExactMusicTrack() async throws {
         struct Receipt: Decodable {
             struct Read: Decodable {
