@@ -31,6 +31,8 @@ FOLDER_VIEW_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                     "testStockJellyfinFolderViewDefaultsAndRemembersTheExactLibrary")
 CLEAR_FILTERS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                       "testStockJellyfinClearFiltersRestoresOnlyTheSelectedLibrary")
+IPAD_LETTER_INDEX_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                          "testStockJellyfinIPadLibraryAlphabetScrubsExactFilteredPagesAndReturns")
 TV_LETTER_INDEX_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                         "testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex")
 TV_LIBRARY_CARD_PLAY_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
@@ -1620,6 +1622,43 @@ class TVAlphabetRelay(LibraryRelay):
         return status
 
 
+class IPadAlphabetRelay(TVAlphabetRelay):
+    def do_POST(self):
+        if not self.path.startswith("/fixture/content-size/"):
+            return self.exchange()
+        sizes = {"standard": "large", "larger": "accessibility-extra-extra-extra-large"}
+        size = sizes.get(self.path.rsplit("/", 1)[-1])
+        if size is None or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+            return self.reply(404)
+        command = ["xcrun", "simctl", "ui", self.server.content_size_device, "content_size"]
+        subprocess.run([*command, size], check=True, stdout=subprocess.DEVNULL)
+        applied = subprocess.check_output(command, text=True).strip()
+        with self.server.lock:
+            self.server.receipt["ipadContentSizes"].append(applied)
+        return self.reply(200, json.dumps({"size": applied}).encode())
+
+    def request_rejection(self, path, query, body):
+        is_media = path.startswith(("/Sessions/Playing", "/Videos/", "/Audio/")) or path.endswith("/PlaybackInfo")
+        is_write = self.command in {"POST", "DELETE", "PUT"} and path not in {
+            "/Users/AuthenticateByName", "/Sessions/Capabilities", "/Sessions/Capabilities/Full"}
+        if is_media or is_write:
+            with self.server.lock:
+                self.server.receipt["activityRequests"].append(f"{self.command} {path}")
+            return 403
+        return super().request_rejection(path, query, body)
+
+    def observe_response(self, path, query, body, status):
+        items = f"/Users/{self.server.viewer_id}/Items"
+        identity = path.removeprefix(items + "/")
+        if (status == 200 and self.command == "GET" and re.fullmatch(r"[0-9a-f]{32}", identity)
+                and self.is_viewer(items)):
+            with self.server.lock:
+                self.server.receipt["details"].append(identity)
+
+    do_DELETE = LibraryRelay.exchange
+    do_PUT = LibraryRelay.exchange
+
+
 class FolderRelay(LibraryRelay):
     def request_rejection(self, path, query, body):
         if self.server.tracks_folder_navigation_writes and self.command in ("POST", "DELETE"):
@@ -1692,6 +1731,7 @@ def main():
     mode.add_argument("--folders", action="store_true", help="Exercise direct stock folder browsing.")
     mode.add_argument("--folder-view", action="store_true", help="Exercise the per-library stock Folder View preference.")
     mode.add_argument("--clear-filters", action="store_true", help="Exercise clearing a stock library's combined filters.")
+    mode.add_argument("--ipad-letter-index", action="store_true", help="Exercise iPad stock touch alphabet scrubbing.")
     mode.add_argument("--tv-letter-index", action="store_true", help="Exercise Apple TV letter jumps and Back.")
     mode.add_argument("--tv-clear-filters", action="store_true", help="Exercise Apple TV scoped Clear Filters.")
     mode.add_argument("--tv-facet-search", action="store_true", help="Search long stock Jellyfin Tags and Genres on Apple TV.")
@@ -1788,7 +1828,9 @@ def main():
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
 
-    if options.tv_letter_index:
+    if options.ipad_letter_index:
+        fixture, test, handler = "ipad-letter-index", IPAD_LETTER_INDEX_TEST, IPadAlphabetRelay
+    elif options.tv_letter_index:
         fixture, test, handler = "tv-letter-index", TV_LETTER_INDEX_TEST, TVAlphabetRelay
     elif options.tv_library_search:
         fixture, test, handler = "tv-library-search", TV_LIBRARY_SEARCH_TEST, TVAlphabetRelay
@@ -1884,6 +1926,7 @@ def main():
         fixture, test, handler = "folder-browse", FOLDER_TEST, FolderRelay
     else:
         fixture, test, handler = "library-browse-search", TEST, LibraryRelay
+    alphabet_catalog = options.ipad_letter_index or options.tv_letter_index or options.tv_library_search
     with tempfile.TemporaryDirectory(prefix=f"moonfin-live-{fixture}-") as temporary:
         root = Path(temporary)
         for folder in ("media", "config", "cache"):
@@ -1902,6 +1945,8 @@ def main():
         try:
             port = subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             address = "http://" + port
+            if options.ipad_letter_index:
+                print(f"Owned iPad alphabet fixture container {container}, stock port {urlsplit(address).port}.", flush=True)
             administrator = DVR["Jellyfin"](address)
             DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
             if grouped_movies or search_movie_context:
@@ -1920,7 +1965,7 @@ def main():
                 raise RuntimeError("This fixture requires an ordinary Jellyfin viewer.")
             viewer.authorization += ', Token="' + login["AccessToken"] + '"'
             viewer_id = login["User"]["Id"]
-            if options.tv_letter_index or options.tv_library_search:
+            if alphabet_catalog:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
             elif grouped_movies:
                 metadata_groups = options.tv_library_metadata_groups or grouped_favorite or series_groups or movie_genre_queue
@@ -2106,11 +2151,16 @@ def main():
                     relay.receipt["folderNavigationWrites"] = []
                 if options.tv_facet_search:
                     relay.receipt.update(facets=[], facetWrites=[])
-                if options.tv_letter_index or options.tv_library_search:
+                if alphabet_catalog:
                     relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
                     relay.receipt["letterPages"] = []
-                    if options.tv_letter_index:
+                    if not options.tv_library_search:
                         relay.released.set()
+                    if options.ipad_letter_index:
+                        relay.content_size_device = options.device
+                        relay.receipt.update(details=[], activityRequests=[], ipadContentSizes=[], fixtureContainer=container,
+                                             fixtureStockPort=urlsplit(address).port, fixtureRelayPort=relay.server_port)
+                        print(f"Owned iPad alphabet relay port {relay.server_port}.", flush=True)
                 elif grouped_movies:
                     relay.roles = {viewer_id: "owner", fixture_values["DECADE_PEER_ID"]: "peer"}
                     relay.token_viewers = {}
@@ -2192,7 +2242,7 @@ def main():
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
-                if options.tv_letter_index or options.tv_library_search:
+                if alphabet_catalog:
                     print("Stock ordinary-viewer browse proved two full pages and the eligible Zulu title at offset 120.", flush=True)
                 elif playlist_stop_mode:
                     print("Stock Jellyfin verified the 64-second chapter, repeated movie occurrences, and the exact 18-second bookmark.", flush=True)
@@ -2339,6 +2389,9 @@ def main():
                     ]))
                     if (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) != (len(tests), 0, 0):
                         raise RuntimeError("The signed stock browse test did not execute and pass.")
+                    if options.ipad_letter_index:
+                        assert relay.receipt["ipadContentSizes"] == ["accessibility-extra-extra-extra-large", "large"]
+                        assert not relay.receipt["activityRequests"]
                     if grouped_movies:
                         final = decade_snapshot()
                         relay.receipt["final"] = final
@@ -2504,7 +2557,12 @@ def main():
                     if observes_playlist_steps and relay.receipt["finalOccurrences"] != initial_occurrences:
                         raise RuntimeError("In-player playlist transport must leave every stock playlist occurrence unchanged.")
         finally:
-            subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
+            try:
+                if options.ipad_letter_index:
+                    subprocess.run(["xcrun", "simctl", "ui", options.device, "content_size", "large"],
+                                   check=True, stdout=subprocess.DEVNULL)
+            finally:
+                subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

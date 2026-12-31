@@ -1879,6 +1879,171 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertTrue(reopened.pages.allSatisfy { $0.parent == "selected" })
     }
 
+    @MainActor
+    func testStockJellyfinIPadLibraryAlphabetScrubsExactFilteredPagesAndReturns() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              let origin = environment["MOONFIN_BROWSE_SEARCH_URL"],
+              let url = URL(string: origin), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let username = environment["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let library = environment["MOONFIN_BROWSE_SEARCH_OWNED"],
+              let firstID = environment["MOONFIN_BROWSE_SEARCH_FIRST"],
+              let lateID = environment["MOONFIN_BROWSE_SEARCH_LATE"],
+              let excludedID = environment["MOONFIN_BROWSE_SEARCH_EXCLUDED"],
+              let outsideID = environment["MOONFIN_BROWSE_SEARCH_DECOY"] else {
+            throw XCTSkip("Run the stock Jellyfin iPad alphabet fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable {
+                let startindex: String
+                let limit: String
+                let sortby: String
+                let sortorder: String
+                let years: String?
+            }
+            let letterPages: [Page]
+            let details: [String]
+            let activityRequests: [String]
+            let outsidePages: Int
+            let wrongViewer: Int
+        }
+        struct ContentSize: Decodable { let size: String }
+
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let app = XCUIApplication()
+        device.orientation = .portrait
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-startupAccountBehavior", "chooseEveryTime", "-mergeOpenServerLibraries", "NO"]
+        app.launch()
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+
+        func until(_ predicate: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let wait = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 15), .completed, app.debugDescription, file: file, line: line)
+        }
+        func fixture<Value: Decodable>(_ route: String, method: String = "GET", as type: Value.Type) async throws -> Value {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(type, from: data)
+        }
+        func sort(_ title: String) {
+            let options = app.buttons["catalog.view-options"].firstMatch
+            if !options.exists { tap(app.buttons["OverflowBarButtonItem"].firstMatch) }
+            tap(options.exists ? options : app.buttons["View Options"].firstMatch)
+            if !app.buttons[title].firstMatch.exists { tap(app.buttons["Sort By"].firstMatch) }
+            tap(app.buttons[title].firstMatch)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], origin), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            scrollTo(field, in: app)
+            tap(field)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        scrollTo(signIn, in: app)
+        tap(signIn)
+        until { app.navigationBars["Home"].exists }
+        let notNow = app.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 4) {
+            tap(notNow)
+            XCTAssertTrue(notNow.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        tap(app.buttons["rectangle.stack"].firstMatch)
+        tap(app.buttons["catalog.library." + library].firstMatch)
+
+        let bar = app.navigationBars["Owned Archive"]
+        let options = app.buttons["catalog.view-options"].firstMatch
+        let first = app.buttons["catalog.item." + firstID].firstMatch
+        let selected = app.buttons["catalog.item." + lateID].firstMatch
+        let excluded = app.buttons["catalog.item." + excludedID].firstMatch
+        let outside = app.buttons["catalog.item." + outsideID].firstMatch
+        let start = app.buttons["catalog.alphabet.rail.A"].firstMatch
+        let end = app.buttons["catalog.alphabet.rail.Z"].firstMatch
+        let jump = app.buttons["catalog.alphabet.jump"].firstMatch
+        let center = CGVector(dx: 0.5, dy: 0.5)
+        until { bar.exists && first.isHittable }
+        XCTAssertFalse(start.exists || end.exists || selected.exists)
+        tap(options)
+        tap(app.buttons["Years"].firstMatch)
+        tap(app.buttons["2025"].firstMatch)
+        until { first.isHittable }
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height && bar.exists && first.isHittable }
+        tap(options)
+        tap(app.buttons["Show Alphabet"].firstMatch)
+        until { start.isHittable && end.isHittable && first.isHittable }
+        XCTAssertLessThan(first.frame.maxX, start.frame.minX)
+        let wide = app.frame
+        print("iPad alphabet wide viewport \(wide), A \(start.frame), Z \(end.frame)")
+        let before = try await fixture("state", as: Receipt.self)
+        XCTAssertEqual(before.letterPages.last?.years, "2025")
+        XCTAssertFalse(before.letterPages.contains { $0.startindex == "120" })
+        XCTAssertFalse(selected.exists || excluded.exists || outside.exists)
+        start.coordinate(withNormalizedOffset: center).press(forDuration: 0.12,
+            thenDragTo: end.coordinate(withNormalizedOffset: center))
+        until { selected.isHittable && !excluded.exists && !outside.exists }
+        XCTAssertEqual(selected.label, "Late Archive Feature")
+        let afterScrub = try await fixture("state", as: Receipt.self)
+        let scrubPages = afterScrub.letterPages.dropFirst(before.letterPages.count)
+        XCTAssertTrue(Set(scrubPages.map(\.startindex)).isSuperset(of: ["60", "120"]))
+        XCTAssertTrue(scrubPages.allSatisfy {
+            $0.limit == "60" && $0.sortby == "SortName" && $0.sortorder == "Ascending" && $0.years == "2025"
+        })
+        XCTAssertEqual(afterScrub.details, before.details)
+        let neighbor = app.buttons["Zulu Neighbor"].firstMatch
+        XCTAssertTrue(neighbor.isHittable, app.debugDescription)
+        print("iPad alphabet selected tile \(selected.frame), adjacent tile \(neighbor.frame)")
+
+        tap(selected)
+        let details = app.navigationBars["Details"]
+        until { details.exists && app.staticTexts["Late Archive Feature"].firstMatch.exists }
+        tap(details.buttons["BackButton"].firstMatch)
+        until { bar.exists && selected.isHittable && end.isHittable }
+
+        device.orientation = .portrait
+        until { app.frame.width < wide.width && start.isHittable && end.isHittable }
+        print("iPad alphabet narrow viewport \(app.frame), A \(start.frame), Z \(end.frame)")
+        tap(start)
+        until { first.isHittable }
+        tap(end)
+        until { selected.isHittable && !excluded.exists && !outside.exists }
+        let afterNarrow = try await fixture("state", as: Receipt.self)
+        XCTAssertEqual(afterNarrow.letterPages.count, afterScrub.letterPages.count,
+                       "The narrow jumps must use the already authorized pages.")
+
+        let larger = try await fixture("content-size/larger", method: "POST", as: ContentSize.self)
+        XCTAssertEqual(larger.size, "accessibility-extra-extra-extra-large")
+        until { !start.exists && !end.exists }
+        if !jump.exists { tap(bar.buttons["OverflowBarButtonItem"].firstMatch) }
+        tap(jump.exists ? jump : app.buttons["Jump to Letter"].firstMatch)
+        tap(app.buttons["catalog.alphabet.pick.Z"].firstMatch)
+        until { bar.exists && selected.isHittable }
+        let standard = try await fixture("content-size/standard", method: "POST", as: ContentSize.self)
+        XCTAssertEqual(standard.size, "large")
+        until { start.isHittable && end.isHittable }
+        sort("Date Added")
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "catalog.item.")).firstMatch
+        until { !start.exists && !end.exists && !jump.exists && cards.exists }
+
+        let final = try await fixture("state", as: Receipt.self)
+        XCTAssertEqual(Set(final.details.dropFirst(afterScrub.details.count)), [lateID])
+        XCTAssertEqual(final.outsidePages, 0)
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertTrue(final.activityRequests.isEmpty)
+        XCTAssertEqual(final.letterPages.last?.years, "2025")
+        XCTAssertEqual(final.letterPages.last?.sortby, "DateCreated")
+    }
+
     private struct ClearFiltersReceipt: Decodable {
         struct Page: Decodable {
             let parent: String

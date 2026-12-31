@@ -821,6 +821,7 @@ struct LibraryItemsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var selectedLibraryCategory: String?
+    @State private var iPadAlphabetPosition = ScrollPosition(idType: String.self)
     @AppStorage(LibraryPosterPreferences.storageKey) private var libraryPosterData = Data()
     #elseif os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
@@ -1268,6 +1269,28 @@ struct LibraryItemsView: View {
         showsAlphabet && loadedQuery == query && (!visibleItems.isEmpty || canLoadMore)
     }
 
+    #if os(iOS)
+    private var supportsLocalIPadAlphabetRail: Bool {
+        guard UIDevice.current.userInterfaceIdiom == .pad, searchScope != nil else { return false }
+        let kind = GenreScope.library(library?.collectionType)
+        return kind == .movies || kind == .shows
+    }
+
+    @ViewBuilder private func iPadAlphabetScrolling<Content: View>(_ scroll: Content) -> some View {
+        if supportsLocalIPadAlphabetRail {
+            scroll
+                .scrollPosition($iPadAlphabetPosition)
+                .onScrollPhaseChange { _, phase in
+                    guard phase == .interacting else { return }
+                    if jumpRequestID != nil { cancelBrowseWork() }
+                    scrollTarget = nil
+                }
+        } else {
+            scroll
+        }
+    }
+    #endif
+
     @ViewBuilder var body: some View {
         if searchScope != nil {
             browseContent
@@ -1335,8 +1358,18 @@ struct LibraryItemsView: View {
                 #endif
                 .task(id: scrollTarget) {
                     guard let target = scrollTarget else { return }
+                    #if os(iOS)
+                    let scope = searchScope
+                    #endif
                     await Task.yield()
-                    guard !Task.isCancelled, target == scrollTarget, target.query == query, showsAlphabet else { return }
+                    guard !Task.isCancelled, scrollTarget == target, target.query == query, showsAlphabet else { return }
+                    #if os(iOS)
+                    if supportsLocalIPadAlphabetRail {
+                        guard scope == searchScope else { return }
+                        iPadAlphabetPosition.scrollTo(id: target.itemID, anchor: .top)
+                        return
+                    }
+                    #endif
                     proxy.scrollTo(target.itemID, anchor: .top)
                     #if os(tvOS)
                     await Task.yield()
@@ -1409,11 +1442,18 @@ struct LibraryItemsView: View {
             #endif
             #if os(iOS)
             selectedLibraryCategory = nil
+            if supportsLocalIPadAlphabetRail {
+                cancelBrowseWork()
+                iPadAlphabetPosition = .init(idType: String.self)
+            }
             #endif
         }
         .task(id: query) {
             guard loadedQuery != query else { return }
             cancelBrowseWork()
+            #if os(iOS)
+            if supportsLocalIPadAlphabetRail { iPadAlphabetPosition = .init(idType: String.self) }
+            #endif
             loadedQuery = nil
             items = []
             nextOffset = 0
@@ -1431,6 +1471,9 @@ struct LibraryItemsView: View {
             if jumpRequestID != nil { cancelBrowseWork() }
             showsAlphabetPicker = false
             scrollTarget = nil
+            #if os(iOS)
+            if supportsLocalIPadAlphabetRail { iPadAlphabetPosition = .init(idType: String.self) }
+            #endif
         }
         .alert(cardMutationError?.title ?? "Could Not Update Movie", isPresented: Binding(
             get: { cardMutationError != nil },
@@ -1689,7 +1732,7 @@ struct LibraryItemsView: View {
         #else
         let currentGroup: LibraryTitleGroup<MediaItem>? = nil
         #endif
-        return ScrollView {
+        let scroll = ScrollView {
             #if os(iOS)
             if showsGroupedResults || query.sort == .random {
                 Color.clear.frame(height: 0).accessibilityHidden(true).id(browseTop)
@@ -1749,7 +1792,7 @@ struct LibraryItemsView: View {
         .contentMargins(.horizontal, CatalogLayout.inset, for: .scrollContent)
         .contentMargins(.bottom, CatalogLayout.inset, for: .scrollContent)
         #if os(tvOS)
-        .safeAreaInset(edge: .top, spacing: 0) {
+        return scroll.safeAreaInset(edge: .top, spacing: 0) {
             HStack(spacing: CatalogLayout.spacing) {
                 browseActions
                 if searchScope != nil {
@@ -1764,13 +1807,14 @@ struct LibraryItemsView: View {
             .focusSection()
         }
         #else
-        .safeAreaInset(edge: .top, spacing: 0) {
+        return iPadAlphabetScrolling(scroll).safeAreaInset(edge: .top, spacing: 0) {
             if let currentGroup {
                 LibraryGroupedCategoryMenu(current: currentGroup, groups: groups, selection: $selectedLibraryCategory)
             }
         }
         .safeAreaInset(edge: .trailing, spacing: 0) {
-            if canJump, horizontalSizeClass == .compact, !dynamicTypeSize.isAccessibilitySize, !voiceOverEnabled {
+            if canJump, horizontalSizeClass == .compact || supportsLocalIPadAlphabetRail,
+               !dynamicTypeSize.isAccessibilitySize, !voiceOverEnabled {
                 LibraryAlphabetRail(jump: jump)
                     .padding(.trailing, 4)
             }
@@ -1878,8 +1922,10 @@ struct LibraryItemsView: View {
         #if os(iOS)
         let boundsArtworkInteraction = usesTypedGenreGrouping || groupsItemsIntoCollections
             || phoneMovieActionScope != nil || seriesCardScope != nil
+        let boundsGridArtworkInteraction = boundsArtworkInteraction || (showsAlphabet && supportsLocalIPadAlphabetRail)
         #else
         let boundsArtworkInteraction = usesTypedGenreGrouping || groupsItemsIntoCollections
+        let boundsGridArtworkInteraction = boundsArtworkInteraction
         #endif
         switch options.layout {
         case .grid:
@@ -1887,13 +1933,16 @@ struct LibraryItemsView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
                 ForEach(items) { item in
                     browseTile(item, groupID: groupID) { _ in
-                        MediaTile(catalog: catalog, item: item, boundsArtworkInteraction: boundsArtworkInteraction,
+                        MediaTile(catalog: catalog, item: item, boundsArtworkInteraction: boundsGridArtworkInteraction,
                                   accessibilityID: groupID.map { "catalog.library.\($0).item.\(item.id)" },
                                   libraryPoster: ["Movie", "Series"].contains(item.type) ? poster : nil,
                                   open: openFlatBrowseItem)
                     }
                 }
             }
+            #if os(iOS)
+            .scrollTargetLayout(isEnabled: supportsLocalIPadAlphabetRail && showsAlphabet)
+            #endif
         case .list:
             LazyVStack(spacing: 8) {
                 ForEach(items) { item in
@@ -1934,6 +1983,9 @@ struct LibraryItemsView: View {
                     }
                 }
             }
+            #if os(iOS)
+            .scrollTargetLayout(isEnabled: supportsLocalIPadAlphabetRail && showsAlphabet)
+            #endif
         }
     }
 
