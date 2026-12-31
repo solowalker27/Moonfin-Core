@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**130 of 159 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**131 of 159 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 32 | 0 | 3 | 2 |
-| iPhone and shared catalog | 40 | 1 | 3 | 1 |
+| iPhone and shared catalog | 41 | 0 | 3 | 1 |
 | iPhone and shared personal features | 6 | 0 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
 | iPad | 11 | 1 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **130** | **2** | **19** | **8** |
+| **Total** | **131** | **1** | **19** | **8** |
 
-**Active work** covers iPhone Seerr Discover genre filtering and adaptive Series and Episode Quick Look on iPad. The next Jellyfin playback workflow is being audited.
+**Active work** covers adaptive Series and Episode Quick Look on iPad. The next Jellyfin playback and title workflows are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -112,7 +112,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Open Seerr Issues from Issue Updates** | iPhone opens the current authorized Issues list from the exact Jellyfin companion destination. |
 | Complete | **Moonbase Calendar filter import** | iPhone imports the viewer’s authorized effective Mobile release filters from Moonbase while preserving omitted settings and rejecting stale selections. |
 | Complete | **Moonbase Calendar filter publishing** | iPhone reviews and publishes only selected Mobile filter changes, checks freshness before saving and verifies uncertain saves without another write. |
-| In progress | **Seerr Discover genre filtering** | Keep the exact Discover genre while sorting, filtering and switching between supported Movies and TV Shows on iPhone. |
+| Complete | **Seerr Discover genre filtering** | iPhone keeps the exact Discover genre while sorting, filtering and switching between supported Movies and TV Shows, with exact Details and Back. |
 | Planned | **Discover and Calendar expansion** | Finish remaining provider-specific Calendar options and supported deep links. |
 | Complete | **Watch Together reconnect after a missed seek** | An eligible iPhone Jellyfin guest waits for the confirmed queue, parks the same paused Direct Play item at the shared source time, then reports Ready. |
 | Complete | **Watch Together reconnect after an occurrence change** | A paused iPhone Jellyfin guest resumes the exact authorized Direct Play movie after the predecessor Stop is accepted. A refusal or later group Stop blocks the handoff. |
@@ -283,7 +283,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
 - Discover and Requests foundations include watchlists, Issues and Calendar filters. iPhone and Apple TV sort Requests, and iPhone Issue Updates opens the authorized Issues list.
-- Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering.
+- Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering. iPhone Discover genre filters retain the selected genre across supported types.
 - Configured Discover shelves on iPhone and Apple TV continue in place and preserve loaded cards in See All.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
 - iPhone and iPad Agenda offer inline reminders. iPhone imports and publishes supported Moonbase Mobile Calendar filters, and eligible Countdown episodes open the exact local parent Series.
