@@ -913,6 +913,88 @@ final class HomeVisibilityUITests: XCTestCase {
 }
 #elseif os(tvOS)
 final class HomeVisibilityUITests: XCTestCase {
+    // The pinned Home row key handler reveals the adjacent populated Carousel shelf.
+    @MainActor
+    func testAppleTVStockJellyfinCarouselMovesBetweenExactHomeRows() async throws {
+        struct Receipt: Decodable {
+            let favoriteReads: [String]
+            let writes: [String]
+            let playback: [String]
+        }
+        let env = ProcessInfo.processInfo.environment
+        guard let endpoint = env["MOONFIN_HOME_RECOVERY_URL"].flatMap(URL.init(string:)), endpoint.host == "127.0.0.1",
+              let key = env["MOONFIN_HOME_RECOVERY_KEY"], let movieID = env["MOONFIN_HOME_RECOVERY_OLD_ITEM"],
+              let firstID = env["MOONFIN_HOME_UNWATCHED_SERIES"], let secondID = env["MOONFIN_HOME_UNWATCHED_FINISHED"],
+              let plot = env["MOONFIN_HOME_PRESENTATION_PLOT"] else {
+            throw XCTSkip("Use the isolated stock Apple TV Carousel focus fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let movie = app.buttons["catalog.item." + movieID].firstMatch
+        let first = app.buttons["catalog.item." + firstID].firstMatch
+        let second = app.buttons["catalog.item." + secondID].firstMatch
+        let upperPanel = app.staticTexts["home.carousel.resume"].firstMatch
+        let lowerPanel = app.staticTexts["home.carousel.supplement:favoriteShows"].firstMatch
+        let lowerHeading = app.staticTexts["catalog.shelf.heading.supplement:favoriteShows"].firstMatch
+        let details = app.navigationBars["Details"].firstMatch
+
+        func focused(_ target: XCUIElement) -> Bool {
+            target.exists && (target.hasFocus || target.otherElements.allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func waitForFocus(_ target: XCUIElement, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+            let event = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(target) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [event], timeout: 5), .completed, message + "\n" + app.debugDescription,
+                           file: file, line: line)
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: endpoint.appending(path: "fixture/home-unwatched"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (bytes, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: bytes)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(movie.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !focused(movie) { remote.press(.down) }
+        waitForFocus(movie, "Begin at the exact authorized Continue Watching Movie.")
+        XCTAssertTrue(upperPanel.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(upperPanel.label.contains(plot), app.debugDescription)
+        let deadline = ContinuousClock.now + .seconds(8)
+        var stock = try await receipt()
+        while !stock.favoriteReads.contains("viewer"), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+            stock = try await receipt()
+        }
+        XCTAssertEqual(stock.favoriteReads, ["viewer"])
+        print("Carousel viewport \(app.frame), upper panel \(upperPanel.frame) before one Down.")
+        remote.press(.down)
+        waitForFocus(first, "One Siri Down must reveal the adjacent authorized Favorite Shows row and focus its first card.")
+        XCTAssertTrue(lowerHeading.exists && lowerHeading.frame.intersects(app.frame), app.debugDescription)
+        XCTAssertTrue(lowerPanel.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(lowerPanel.label.contains("Home Next Up Series"), app.debugDescription)
+
+        remote.press(.right)
+        waitForFocus(second, "Ordinary Siri Right stays on the same authorized row and moves exactly one card.")
+        XCTAssertTrue(lowerPanel.label.contains("Home Watched Series"), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Home Watched Series"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        waitForFocus(second, "One Menu returns to the exact selected Series card, not the first card.")
+        XCTAssertTrue(lowerPanel.label.contains("Home Watched Series"), app.debugDescription)
+
+        remote.press(.up)
+        waitForFocus(movie, "One Siri Up must return focus to the exact previous Continue Watching Movie.")
+        XCTAssertTrue(upperPanel.label.contains(plot), app.debugDescription)
+        stock = try await receipt()
+        XCTAssertTrue(stock.writes.isEmpty && stock.playback.isEmpty)
+    }
+
     // Flutter Home Looks exposes independent description, progress, and unwatched settings.
     @MainActor
     func testAppleTVStockJellyfinHomeCardVisibilityIsIndependentAndViewerScoped() async throws {

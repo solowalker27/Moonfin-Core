@@ -39,6 +39,8 @@ HOME_UNWATCHED_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
                        "testStockJellyfinLibraryAndHomePostersUseIndependentViewerVisibility")
 TV_HOME_VISIBILITY_TEST = ("MoonfinNativeTVUITests/HomeVisibilityUITests/"
                            "testAppleTVStockJellyfinHomeCardVisibilityIsIndependentAndViewerScoped")
+TV_HOME_CAROUSEL_TEST = ("MoonfinNativeTVUITests/HomeVisibilityUITests/"
+                         "testAppleTVStockJellyfinCarouselMovesBetweenExactHomeRows")
 TV_HOME_VISIBILITY_SEED = "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVStockHomeVisibilityViewers"
 LIBRARY_POSTER_CONTRACT = ("MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
                            "testJellyfinLibraryPosterPreferencesAndExactViewerWatchData")
@@ -435,12 +437,14 @@ def main():
                            help="Verify exact viewer-scoped progress and counts in iPhone Library and Home.")
     selection.add_argument("--tvos-home-visibility", dest="case", action="store_const", const=TV_HOME_VISIBILITY_TEST,
                            help="Verify independent exact Home card visibility and Siri focus on Apple TV.")
+    selection.add_argument("--tvos-carousel-focus", dest="case", action="store_const", const=TV_HOME_CAROUSEL_TEST,
+                           help="Verify Siri direction and exact Details return between native Carousel rows.")
     parser.set_defaults(case=TEST)
     options = parser.parse_args()
     result = options.result_bundle.resolve()
-    tv_home_visibility = options.case == TV_HOME_VISIBILITY_TEST
-    home_presentation = options.case == HOME_PRESENTATION_TEST or tv_home_visibility
-    home_unwatched = options.case == HOME_UNWATCHED_TEST or tv_home_visibility
+    tv_home = options.case in {TV_HOME_VISIBILITY_TEST, TV_HOME_CAROUSEL_TEST}
+    home_presentation = options.case == HOME_PRESENTATION_TEST or tv_home
+    home_unwatched = options.case == HOME_UNWATCHED_TEST or tv_home
     activity_actions = options.case == ACTIVITY_ACTION_TEST
     next_up = options.case in {NEXT_UP_TEST, NEXT_UP_HOSTED_TEST, ACTIVITY_ACTION_TEST}
     if result.exists():
@@ -590,7 +594,7 @@ def main():
                         "TEST_RUNNER_MOONFIN_HOME_PLAY_EPISODE_SOURCE": episode["MediaSources"][0]["Id"],
                     })
                 selectors = [options.case]
-                if tv_home_visibility:
+                if tv_home:
                     selectors.insert(0, TV_HOME_VISIBILITY_SEED)
                     environment.update({
                         "TEST_RUNNER_MOONFIN_TV_HOME_ACCOUNT_URL": control_url,
@@ -601,7 +605,7 @@ def main():
                     })
                 elif home_unwatched:
                     selectors.append(LIBRARY_POSTER_CONTRACT)
-                scheme = "MoonfinNativeTV" if tv_home_visibility else "MoonfinNative"
+                scheme = "MoonfinNativeTV" if tv_home else "MoonfinNative"
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,

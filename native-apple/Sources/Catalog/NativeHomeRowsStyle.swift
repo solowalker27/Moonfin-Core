@@ -71,6 +71,7 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var visible: Item.ID?
     #if os(tvOS)
+    @Environment(\.homeCardPresentation) private var localHomeCardPresentation
     @FocusState private var focused: Item.ID?
     @FocusState private var seeAllFocused: Bool
     #endif
@@ -80,45 +81,14 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
         let isAudio = items.allSatisfy { audioTypes.contains(media($0).type) }
         let artwork = style.effectiveImageType(imageType, isAudio: isAudio)
         let presentation = style.presentation(prefersWide: artwork.map { $0 != .poster } ?? prefersWide, isAudio: isAudio)
-        VStack(alignment: .leading, spacing: 12) {
-            if seeAll != nil || scrollReturn != nil {
-                ScrollViewReader { scroll in
-                    rail(presentation: presentation, artwork: artwork)
-                    #if os(iOS) || os(tvOS)
-                    .task(id: scrollReturn?.wrappedValue) {
-                        guard let target = scrollReturn?.wrappedValue,
-                              items.contains(where: { $0.id == target }) else { return }
-                        scroll.scrollTo(target, anchor: .center)
-                        #if os(tvOS)
-                        await Task.yield()
-                        guard !Task.isCancelled, scrollReturn?.wrappedValue == target else { return }
-                        focused = target
-                        #endif
-                        scrollReturn?.wrappedValue = nil
-                    }
-                    #endif
-                    #if os(tvOS)
-                    .task(id: seeAll?.returnFocus.wrappedValue) {
-                        guard let seeAll, seeAll.returnFocus.wrappedValue else { return }
-                        scroll.scrollTo(seeAll.identifier, anchor: .trailing)
-                        await Task.yield()
-                        guard !Task.isCancelled, seeAll.returnFocus.wrappedValue else { return }
-                        seeAllFocused = true
-                        seeAll.returnFocus.wrappedValue = false
-                    }
-                    #endif
-                }
-            } else {
-                rail(presentation: presentation, artwork: artwork)
-            }
-
-            if presentation.showsDetails, let item = selectedItem {
-                HomeCarouselTitlePanel(item: media(item), metadata: carouselMetadata?(item))
-                    .padding(.horizontal, CatalogLayout.inset)
-                    .accessibilityIdentifier("home.carousel.\(identifier)")
-            }
-        }
         #if os(tvOS)
+        let placesPanelBesideArtwork = presentation.showsDetails && localHomeCardPresentation != nil
+        let layout = placesPanelBesideArtwork
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+        layout {
+            rowContents(presentation: presentation, artwork: artwork, placesPanelBesideArtwork: placesPanelBesideArtwork)
+        }
         .onChange(of: focused) { _, id in
             if let id { onItemFocused?(id) }
         }
@@ -129,7 +99,58 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
             focused = returnFocusTarget
             returnFocus?.wrappedValue = nil
         }
+        #else
+        VStack(alignment: .leading, spacing: 12) {
+            rowContents(presentation: presentation, artwork: artwork, placesPanelBesideArtwork: false)
+        }
         #endif
+    }
+
+    @ViewBuilder
+    private func rowContents(presentation: NativeHomeRowsStyle.Presentation, artwork: NativeHomeRowImageType?,
+                             placesPanelBesideArtwork: Bool) -> some View {
+        if seeAll != nil || scrollReturn != nil {
+            ScrollViewReader { scroll in
+                rail(presentation: presentation, artwork: artwork)
+                #if os(iOS) || os(tvOS)
+                .task(id: scrollReturn?.wrappedValue) {
+                    guard let target = scrollReturn?.wrappedValue,
+                          items.contains(where: { $0.id == target }) else { return }
+                    scroll.scrollTo(target, anchor: .center)
+                    #if os(tvOS)
+                    await Task.yield()
+                    guard !Task.isCancelled, scrollReturn?.wrappedValue == target else { return }
+                    focused = target
+                    #endif
+                    scrollReturn?.wrappedValue = nil
+                }
+                #endif
+                #if os(tvOS)
+                .task(id: seeAll?.returnFocus.wrappedValue) {
+                    guard let seeAll, seeAll.returnFocus.wrappedValue else { return }
+                    scroll.scrollTo(seeAll.identifier, anchor: .trailing)
+                    await Task.yield()
+                    guard !Task.isCancelled, seeAll.returnFocus.wrappedValue else { return }
+                    seeAllFocused = true
+                    seeAll.returnFocus.wrappedValue = false
+                }
+                #endif
+            }
+        } else {
+            rail(presentation: presentation, artwork: artwork)
+        }
+
+        if presentation.showsDetails, let item = selectedItem {
+            let panel = HomeCarouselTitlePanel(item: media(item), metadata: carouselMetadata?(item))
+                .accessibilityIdentifier("home.carousel.\(identifier)")
+            if placesPanelBesideArtwork {
+                panel
+                    .containerRelativeFrame(.horizontal, count: 3, span: 1, spacing: 24)
+                    .padding(.trailing, CatalogLayout.inset)
+            } else {
+                panel.padding(.horizontal, CatalogLayout.inset)
+            }
+        }
     }
 
     #if os(tvOS)
