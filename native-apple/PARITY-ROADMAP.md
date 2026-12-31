@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**136 of 165 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**137 of 166 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 33 | 1 | 3 | 2 |
-| iPhone and shared catalog | 42 | 1 | 3 | 1 |
+| iPhone and shared catalog | 43 | 0 | 3 | 1 |
 | iPhone and shared personal features | 6 | 0 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
-| iPad | 14 | 0 | 3 | 2 |
+| iPad | 14 | 1 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **136** | **2** | **19** | **8** |
+| **Total** | **137** | **2** | **19** | **8** |
 
-**Active work** covers iPhone caption outlines and shadows and Seerr issue reporting from local Details. The next dedicated iPad layout or accessibility workflow is being audited.
+**Active work** covers iPhone caption outlines and shadows and the iPad Downloads pane. The next Jellyfin personal or catalog workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -100,7 +100,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Jellyfin Details section preferences** | iPhone controls Cast, Directors and Writers, Studios, Extras, More Like This and supported Reviews per viewer on eligible Movie and Series Details. |
 | Complete | **Collections in title Details** | iPhone Movie and Series Details show authorized parent Jellyfin Collections and their members in release order, with a per-viewer visibility control. |
 | Complete | **Missing movies in Jellyfin Collections** | iPhone BoxSet Details verifies complete authorized membership before showing missing movies and offers exact supported Seerr requests. |
-| In progress | **Seerr issues from Jellyfin Details** | Open the exact authorized Seerr issue form from eligible native Jellyfin titles, with Season and Episode prefilled when available. |
+| Complete | **Seerr issues from Jellyfin Details** | Eligible iPhone Jellyfin titles open the exact authorized Seerr issue form, including verified Season and Episode values. |
 | Planned | **Remaining catalog and title actions** | Finish reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
@@ -206,6 +206,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Adaptive Series and Episode Quick Look** | iPad Jellyfin Search retains the exact Series or Episode, query and selection as Quick Look changes between sheet and drawer. |
 | Complete | **Larger text in the iPad Guide** | The standalone Jellyfin Guide scales its rail, rows and time headers with Dynamic Type while retaining exact airings, filters and Details return. |
 | Complete | **Settings category navigation on iPad** | iPad Jellyfin Settings adapts its native category list or picker and preserves the category through width changes, leaf Details and Search Back. |
+| In progress | **Downloads navigation pane on iPad** | Keep eligible Jellyfin storage, exact media filters and Active Downloads beside the saved list on wide iPad layouts. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish remaining Settings and sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Needs verification | **Search keyboard Back** | Confirm hardware Escape reaches the active iPad Quick Look or Details layer, then verify one-layer Back with the same query and result. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
@@ -288,7 +289,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV show typed Jellyfin People credits and per-viewer sorting. iPhone publishes the Global sort, and Apple TV can import its resolved Moonbase value.
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
-- Discover and Requests foundations include watchlists, Issues and Calendar filters. iPhone and Apple TV sort Requests, and iPhone Issue Updates opens the authorized Issues list.
+- Discover and Requests foundations include watchlists, Issues and Calendar filters. iPhone and Apple TV sort Requests, and iPhone Issue Updates opens the authorized Issues list. Eligible iPhone Jellyfin Details can report an exact Seerr issue.
 - Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering. iPhone Discover genre filters retain the selected genre across supported types.
 - Configured Discover shelves on iPhone and Apple TV continue in place and preserve loaded cards in See All.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
