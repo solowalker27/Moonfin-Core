@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**149 of 179 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**149 of 180 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 38 | 0 | 3 | 2 |
+| iPhone and shared playback | 38 | 1 | 3 | 2 |
 | iPhone and shared catalog | 44 | 0 | 3 | 1 |
-| iPhone and shared personal features | 9 | 1 | 2 | 1 |
+| iPhone and shared personal features | 9 | 0 | 2 | 2 |
 | Apple TV | 37 | 0 | 3 | 1 |
 | iPad | 17 | 1 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **149** | **2** | **19** | **9** |
+| **Total** | **149** | **2** | **19** | **10** |
 
-**Active work** covers iPhone Moonbase Games browsing and iPad Movie Library Folder View. The next Jellyfin playback or DVR function is being audited.
+**Active work** covers iPhone Home playback from saved Originals and iPad Movie Library Folder View. The next reachable companion workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -72,6 +72,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Finished manual download prompts** | With Ask Me enabled, iPhone offers Keep, Not Now or exact local removal after eligible manually saved playback passes 90% and the queue closes. |
 | Complete | **Timed removal of watched manual downloads** | iPhone applies the selected delay to exact watched manual Jellyfin downloads and preserves active, kept, pre-policy and automated copies. |
 | Complete | **Saved Originals through early Credits Next Up** | Eligible iPhone Jellyfin Play Next and Credits countdown open the exact saved episode at zero after Jellyfin accepts the previous Stop. |
+| In progress | **Saved Originals from Home activity shelves** | Start the exact eligible iPhone Jellyfin saved Episode from Continue Watching or Next Up with the correct cursor. |
 | Planned | **Advanced downloads and DVR** | Finish remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
@@ -143,7 +144,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Planned | **Reading and audiobook expansion** | Finish format and provider gaps, public catalog interoperability, and resumable companion synchronization. |
 | Complete | **Friends message notifications** | iPhone Friends Privacy controls notification consent and announces eligible incoming previews in the active inbox. |
 | Complete | **Foreground Friends announcements and playback mute** | Authorized new iPhone Friends messages appear while browsing, with default-on mute during eligible full-screen Jellyfin Movie playback. |
-| In progress | **Moonbase Games alphabet and search** | Browse each authorized iPhone system by title or filename word prefix and exact letter. |
+| Needs verification | **Moonbase Games alphabet and search** | Verify the native Games library can enter Systems, then confirm exact title and filename word-prefix and letter filters. The existing library row did not enter Systems on either signed baseline. |
 | Planned | **Games, achievements and privacy** | Expand supported cores, controller configuration and save conflict resolution, plus After Hours and remaining Friends privacy actions. |
 | Needs verification | **Accessibility and localization** | Cover physical VoiceOver and keyboard access, larger text, Reduce Motion, right-to-left layout, plurals, theme detail and Kids Mode or screensaver edge cases. |
 
