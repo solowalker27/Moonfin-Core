@@ -102,6 +102,7 @@ struct MoonfinLibraryShell: View {
     @State private var playback: PresentedPlayback?
     #if os(tvOS)
     @State private var tvGuidePlaybackReturn: LiveTVGuidePlaybackReturn?
+    @AppStorage(LiveTVGuideLastTunedChannel.storageKey) private var tvGuideLastTunedData = Data()
     @State private var tvAlbumBrowsing: AlbumBrowsing?
     @State private var tvAlbumReturnTab = DestinationTab.home
     @State private var tvRemoteSearchReturn: TVRemoteSearchReturn?
@@ -2014,6 +2015,10 @@ struct MoonfinLibraryShell: View {
             let returned = LiveTVGuidePlaybackReturn(scope: scope, entryChannelID: presentation.request.itemID,
                                                      channelID: request.itemID)
             if tvGuidePlaybackReturn != returned { tvGuidePlaybackReturn = returned }
+            if ticks > 0, request.matchesServerSession(scope.session) {
+                var lastTuned = LiveTVGuideLastTunedChannel(data: tvGuideLastTunedData)
+                if lastTuned.record(request.itemID, for: scope.session) { tvGuideLastTunedData = lastTuned.data }
+            }
         }
         #endif
         if request.localURL == nil && !request.isLive {

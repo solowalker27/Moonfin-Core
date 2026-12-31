@@ -863,6 +863,27 @@ struct LiveTVGuidePlaybackReturn: Equatable {
     let entryChannelID: String
     let channelID: String
 }
+
+struct LiveTVGuideLastTunedChannel {
+    static let storageKey = "liveTVGuideLastTunedChannelByAccount"
+    private var channels: [String: String]
+
+    init(data: Data) {
+        channels = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(channels)) ?? Data() }
+
+    func channel(for session: ServerSession) -> String? {
+        channels[session.accountID]
+    }
+
+    mutating func record(_ channelID: String, for session: ServerSession) -> Bool {
+        guard !channelID.isEmpty, channel(for: session) != channelID else { return false }
+        channels[session.accountID] = channelID
+        return true
+    }
+}
 #endif
 
 struct LiveTVGuideView: View {
@@ -886,6 +907,8 @@ struct LiveTVGuideView: View {
     @Environment(\.tvGuidePlaybackReturn) private var tvGuidePlaybackReturn
     @State private var standalonePlaybackEntryChannelID: String?
     @State private var standaloneReturnFocusChannelID: String?
+    @AppStorage(LiveTVGuideLastTunedChannel.storageKey) private var lastTunedChannelData = Data()
+    @State private var resolvedStandaloneEntryFocus = false
     @State private var standaloneProgram: StandaloneProgramSelection?
     @State private var pendingFavoriteRemoval: StandaloneFavoriteRemoval?
     @State private var restoresFavoritesFilterOnReturn = false
@@ -1761,19 +1784,47 @@ struct LiveTVGuideView: View {
                     }
             }
         } else {
+            let identity = loadIdentity
             ScrollViewReader { proxy in
-                grid.task(id: standaloneReturnFocusChannelID) {
-                    guard let channelID = standaloneReturnFocusChannelID else { return }
-                    proxy.scrollTo(channelID)
-                    await Task.yield()
-                    guard !Task.isCancelled, authorizesFilteredChannelWatch?() == true else { return }
-                    focusedTarget = .channel(channelID)
-                    standaloneReturnFocusChannelID = nil
-                }
+                grid
+                    .task(id: identity) {
+                        await focusLastTunedChannel(in: page, matching: identity, using: proxy)
+                    }
+                    .task(id: standaloneReturnFocusChannelID) {
+                        guard let channelID = standaloneReturnFocusChannelID else { return }
+                        proxy.scrollTo(channelID)
+                        await Task.yield()
+                        guard !Task.isCancelled, authorizesFilteredChannelWatch?() == true else { return }
+                        focusedTarget = .channel(channelID)
+                        standaloneReturnFocusChannelID = nil
+                    }
             }
         }
         #endif
     }
+
+    #if os(tvOS)
+    private func focusLastTunedChannel(
+        in page: LiveTVGuideProgramPage, matching identity: LoadIdentity, using proxy: ScrollViewProxy
+    ) async {
+        guard !resolvedStandaloneEntryFocus, page.identity == identity.page, loadIdentity == identity,
+              client.session.kind == .jellyfin, authorizesFilteredChannelWatch?() == true else { return }
+        resolvedStandaloneEntryFocus = true
+        guard standaloneProgram == nil, !showsGuideRecordings, channelWatch == nil, !tvPlaybackIsPresented,
+              standalonePlaybackEntryChannelID == nil, standaloneReturnFocusChannelID == nil, focusedTarget == nil,
+              let channelID = LiveTVGuideLastTunedChannel(data: lastTunedChannelData).channel(for: client.session),
+              displayedChannels(in: page).contains(where: { $0.id == channelID }) else { return }
+        let initialFilterFocus = focusedGuideFilter
+        await Task.yield()
+        guard !Task.isCancelled, loadIdentity == identity, authorizesFilteredChannelWatch?() == true,
+              standaloneProgram == nil, !showsGuideRecordings, channelWatch == nil, !tvPlaybackIsPresented,
+              focusedTarget == nil, focusedGuideFilter == initialFilterFocus,
+              let current = visiblePage, current.id == page.id,
+              displayedChannels(in: current).contains(where: { $0.id == channelID }) else { return }
+        proxy.scrollTo(channelID)
+        focusedTarget = .channel(channelID)
+    }
+    #endif
 
     #if os(iOS)
     private func nowNextList(_ page: LiveTVGuideProgramPage, channels: [LiveTVItem]) -> some View {

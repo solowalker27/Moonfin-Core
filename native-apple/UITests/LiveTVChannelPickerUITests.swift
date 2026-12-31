@@ -11456,6 +11456,211 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     // The pinned Guide offers the live channel even from an upcoming or ended airing.
+    @MainActor
+    func testSiriRemoteStockJellyfinStandaloneGuideRemembersOnlyTheLastPlayingChannel() async throws {
+        struct Fixture: Decodable {
+            let selected: String
+            let neighbor: String
+            let viewer: String
+            let peer: String
+            let peerName: String
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let path: String
+                let viewer: String?
+                let status: Int
+                let authorized: Bool
+            }
+            struct Prepare: Decodable {
+                let item: String
+            }
+            struct Event: Decodable {
+                let phase: String
+                let status: Int
+                let item: String?
+                let session: String?
+                let source: String?
+                let tuner: String?
+                let ticks: Int64?
+                let authorized: Bool
+            }
+            let viewerReads: [Read]
+            let events: [Event]
+            let segments: Int
+            let prepares: [Prepare]
+            let recordingWrites: Int
+            let favoriteWrites: Int
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["MOONFIN_STANDALONE_GUIDE_WATCH_URL"].flatMap(URL.init(string:)), url.host == "127.0.0.1",
+              let key = env["MOONFIN_STANDALONE_GUIDE_WATCH_KEY"],
+              let raw = env["MOONFIN_STANDALONE_GUIDE_WATCH_AIRINGS"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV last-tuned Guide fixture.")
+        }
+        let stock = try JSONDecoder().decode(Fixture.self, from: Data(raw.utf8))
+
+        func receipt(_ phase: String = "state", method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + phase))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let guide = app.scrollViews["liveGuide.standalone.schedule"]
+        let channel = guide.buttons["liveGuide.channel." + stock.selected]
+        let neighbor = guide.buttons["liveGuide.channel." + stock.neighbor]
+        let launch = app.cells["Program Guide"].firstMatch
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let close = element("playback-close", in: app)
+
+        func expectFocus(_ cell: XCUIElement, timeout: TimeInterval = 8) {
+            let focus = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.hasFocus(cell) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [focus], timeout: timeout), .completed, app.debugDescription)
+        }
+
+        func reenterGuide() {
+            remote.press(.menu)
+            XCTAssertTrue(guide.waitForNonExistence(timeout: 8), app.debugDescription)
+            expectFocus(launch)
+            remote.press(.select)
+            XCTAssertTrue(guide.waitForExistence(timeout: 10), app.debugDescription)
+        }
+
+        func switchToPeer() {
+            remote.press(.menu)
+            XCTAssertTrue(launch.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(launch.waitForNonExistence(timeout: 8), app.debugDescription)
+            let homeTab = app.tabBars.buttons["Home"].firstMatch
+            let librariesTab = app.tabBars.buttons["Libraries"].firstMatch
+            for _ in 0..<7 where !hasFocus(librariesTab) && !hasFocus(homeTab) { remote.press(.up) }
+            if !hasFocus(homeTab) { remote.press(.left) }
+            expectFocus(homeTab)
+            let home = app.navigationBars["Home"].firstMatch
+            if !home.exists { remote.press(.select) }
+            let account = home.buttons["Switch or Add Account"].firstMatch
+            let watchTogether = home.buttons["Watch Together"].firstMatch
+            XCTAssertTrue(account.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<10 where !hasFocus(account) {
+                if hasFocus(watchTogether) { remote.press(.left) }
+                else if hasFocus(homeTab) { remote.press(.down) }
+                else { remote.press(.up) }
+            }
+            expectFocus(account)
+            remote.press(.select)
+            let picker = app.navigationBars["Connect to a Server"].firstMatch
+            XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+            let peerName = NSPredicate(format: "label BEGINSWITH %@", stock.peerName + ",")
+            let peerRow = app.cells.matching(peerName).firstMatch
+            XCTAssertTrue(peerRow.waitForExistence(timeout: 8), app.debugDescription)
+            func peerFocused() -> Bool {
+                hasFocus(peerRow) || peerRow.otherElements.allElementsBoundByIndex.contains(where: \.hasFocus)
+                    || peerRow.buttons.allElementsBoundByIndex.contains(where: hasFocus)
+            }
+            for _ in 0..<10 where !peerFocused() { remote.press(.up) }
+            for _ in 0..<8 where !peerFocused() { remote.press(.down) }
+            XCTAssertTrue(peerFocused(), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 10) && home.exists, app.debugDescription)
+        }
+
+        app.launch()
+        defer { app.terminate() }
+        openStandaloneProgramGuide(in: app, with: remote)
+        XCTAssertTrue(channel.waitForExistence(timeout: 10) && neighbor.exists, app.debugDescription)
+        XCTAssertLessThan(neighbor.frame.minY, channel.frame.minY)
+        focusGuideChannel(channel, in: app, with: remote)
+        remote.press(.select)
+        XCTAssertTrue(close.waitForExistence(timeout: 25), app.debugDescription)
+        var playing = try await receipt()
+        func positivePlayback(_ value: Receipt) -> Bool {
+            value.segments > 0 && value.events.contains {
+                $0.phase == "progress" && $0.item == stock.selected && ($0.ticks ?? 0) > 0 && $0.authorized
+            }
+        }
+        for _ in 0..<110 where !positivePlayback(playing) {
+            try await Task.sleep(for: .milliseconds(300))
+            playing = try await receipt()
+        }
+        XCTAssertTrue(positivePlayback(playing), "The exact channel must establish a positive playback clock.")
+        let start = try XCTUnwrap(playing.events.first { $0.phase == "start" })
+        XCTAssertEqual(start.item, stock.selected)
+        XCTAssertTrue(start.authorized && (200..<300).contains(start.status))
+        XCTAssertNotNil(start.session)
+        XCTAssertNotNil(start.source)
+        XCTAssertNotNil(start.tuner)
+
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 12) && guide.exists, app.debugDescription)
+        expectFocus(channel)
+        var stopped = try await receipt()
+        for _ in 0..<60 where !stopped.events.contains(where: { $0.phase == "close" }) {
+            try await Task.sleep(for: .milliseconds(200))
+            stopped = try await receipt()
+        }
+        let lifecycle = stopped.events.filter { $0.phase != "progress" }
+        XCTAssertEqual(lifecycle.map(\.phase), ["start", "stop", "close"])
+        let stop = try XCTUnwrap(lifecycle.first { $0.phase == "stop" })
+        let release = try XCTUnwrap(lifecycle.first { $0.phase == "close" })
+        XCTAssertEqual(stop.session, start.session)
+        XCTAssertEqual(stop.source, start.source)
+        XCTAssertEqual(stop.item, start.item)
+        XCTAssertEqual(release.tuner, start.tuner)
+        XCTAssertTrue(stop.authorized && release.authorized && (200..<300).contains(stop.status)
+                      && (200..<300).contains(release.status))
+
+        reenterGuide()
+        expectFocus(channel)
+        XCTAssertTrue(all.isSelected && neighbor.exists, app.debugDescription)
+
+        app.terminate()
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+        expectFocus(channel)
+        selectStandaloneGuideFavorites(from: channel, in: app, with: remote)
+        XCTAssertTrue(favorites.isSelected && neighbor.waitForExistence(timeout: 10) && !channel.exists, app.debugDescription)
+        focusGuideChannel(neighbor, in: app, with: remote)
+        let beforeRefusal = try await receipt()
+        _ = try await receipt("deny-channel", method: "POST")
+        remote.press(.select)
+        let refused = app.alerts["Live TV Channel"]
+        XCTAssertTrue(refused.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(refused.buttons["OK"].firstMatch)
+        remote.press(.select)
+        XCTAssertTrue(refused.waitForNonExistence(timeout: 8), app.debugDescription)
+        let denied = try await receipt()
+        XCTAssertEqual(denied.prepares.count, beforeRefusal.prepares.count)
+        XCTAssertEqual(denied.events.count, beforeRefusal.events.count)
+        XCTAssertEqual(denied.segments, beforeRefusal.segments)
+        XCTAssertTrue(denied.viewerReads.dropFirst(beforeRefusal.viewerReads.count).contains {
+            $0.path == "/LiveTv/Channels" && $0.viewer == stock.viewer && $0.status == 403 && $0.authorized
+        })
+
+        reenterGuide()
+        expectFocus(channel)
+        switchToPeer()
+        openStandaloneProgramGuide(in: app, with: remote)
+        XCTAssertTrue(neighbor.waitForExistence(timeout: 10) && channel.exists && all.isSelected, app.debugDescription)
+        XCTAssertFalse(hasFocus(channel), "The same channel IDs under another viewer must not inherit owner focus.")
+        focusGuideChannel(neighbor, in: app, with: remote)
+        let finished = try await receipt()
+        XCTAssertTrue(finished.viewerReads.contains {
+            $0.viewer == stock.peer && $0.authorized && $0.status == 200
+        })
+        XCTAssertEqual(finished.events.filter { $0.phase != "progress" }.map(\.phase), ["start", "stop", "close"])
+        XCTAssertEqual(finished.prepares.count, stopped.prepares.count)
+        XCTAssertEqual(finished.favoriteWrites, 0)
+        XCTAssertEqual(finished.recordingWrites, 0)
+    }
+
     func testSiriRemoteStockJellyfinStandaloneGuideWatchesTheSelectedAiringsLiveChannel() async throws {
         struct Fixture: Decodable {
             let selected: String
