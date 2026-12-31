@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**168 of 199 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**169 of 200 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 44 | 0 | 3 | 2 |
+| iPhone and shared playback | 44 | 1 | 3 | 2 |
 | iPhone and shared catalog | 50 | 1 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
-| Apple TV | 41 | 1 | 3 | 1 |
+| Apple TV | 42 | 0 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **168** | **2** | **19** | **10** |
+| **Total** | **169** | **2** | **19** | **10** |
 
-**Active work** covers Apple TV Guide last-channel focus and iPhone Upcoming Releases Merge. The next Jellyfin playback setting is being audited.
+**Active work** covers iPhone Music Sleep Timer and Upcoming Releases Merge. The next Apple TV Siri or player workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -63,6 +63,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Private music playlist Repeat on iPhone** | Eligible Jellyfin Direct Play preserves exact duplicate occurrences and Repeat One, All and Off through iPhone full-screen and minimized playback. |
 | Complete | **Repeat-aware Next in the iPhone mini-player** | Next honors the eligible Jellyfin playlist’s exact One, All or Off mode and preserves the current occurrence when Jellyfin refuses Stop. |
 | Complete | **Jellyfin album Radio continuation on iPhone** | Eligible foreground Jellyfin albums in Repeat Off append authorized distinct Instant Mix tracks and continue after the exact accepted predecessor Stop. |
+| In progress | **iPhone Jellyfin Music Sleep Timer** | Use native Off, timed or End of Track choices on an eligible exact album without stopping a successor occurrence. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Complete | **Original downloads from Movie Details** | iPhone Jellyfin resumes a matching playable saved MP4 Original without a server playback session when no edit applies, with one-shot Play from Server. |
 | Complete | **Original downloads from Episode Details** | iPhone Jellyfin can start the exact saved Original and retain the authorized Series queue, including an unsaved next episode. |
@@ -205,7 +206,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Companion navigation past idle overlays** | Authorized Apple TV Jellyfin GoHome and GoToSearch dismiss the Home account sheet or remote notice before restoring native focus. |
 | Complete | **Apple TV Details section preferences** | Apple TV Jellyfin Movie and Series Details retain the viewer’s Siri-selected Cast, Crew, Studios, Extras and More Like This visibility. |
 | Complete | **Books Favorites on Apple TV** | Siri browses the viewer’s exact authorized favorite Books, Audiobooks and Comics and restores the selected format through Details Back. |
-| In progress | **Apple TV Guide last-channel focus** | Return to the viewer’s last authorized tuned Jellyfin channel on fresh Guide entry without retuning. |
+| Complete | **Apple TV Guide last-channel focus** | Fresh Apple TV Jellyfin Guide entry focuses the last authorized, visible tuned channel for the current viewer without retuning. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Complete | **Apple TV album Lyrics continuity** | The native Lyrics panel keeps the exact eligible Jellyfin album open through a natural track change and displays the successor’s own lyrics. |
@@ -302,7 +303,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Optional iPhone left-side brightness swipe with an indicator and scoped restoration logic. Physical brightness verification remains open.
 - iPhone Jellyfin supports Recap, Preview and Commercial skip settings on eligible Direct Play episodes and can show Next Up after automatic Credits. Deliberate chapter and picture seeks suppress Ask at the landing, and eligible saved Originals retain their exact offline markers.
 - Next Up timing, Still Watching, Cinema Mode, playback speed and eligible queue editing.
-- Guide favorites, channel preview, Watch Live, recording scheduling and confirmed iPhone series edits from playback and confirmed Series Recordings edits on iPhone and iPad.
+- Guide favorites, channel preview, Watch Live, recording scheduling and confirmed iPhone series edits from playback and confirmed Series Recordings edits on iPhone and iPad. Apple TV restores the current viewer’s last visible tuned channel on fresh Guide entry.
 - Growing-recording playback and completion on covered routes, including Apple TV continuation. iPhone Jellyfin shows the current programme in auto-hiding controls and retunes the exact channel after confirmed session and tuner closure.
 - iPhone Jellyfin supports matching saved Originals from Home activity, Details, eligible manual episode changes, early Credits and terminal Next Up, and Moonbase sync for future download quality, Wi-Fi and storage policy. Eligible watched manual downloads support Ask Me or timed removal with individual and Series Keep.
 - Optional Aether offline Matroska and M2TS support, with exact extracted picture subtitles where Jellyfin provides them.
