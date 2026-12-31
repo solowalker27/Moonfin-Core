@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**177 of 208 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**178 of 208 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 45 | 1 | 3 | 2 |
+| iPhone and shared playback | 46 | 0 | 3 | 2 |
 | iPhone and shared catalog | 53 | 1 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
 | Apple TV | 46 | 0 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **177** | **2** | **19** | **10** |
+| **Total** | **178** | **1** | **19** | **10** |
 
-**Active work** covers iPhone PGS sidecars for converted downloads and Mobile Home release-row visibility. The next Apple TV Siri workflow is being audited.
+**Active work** covers Mobile Home release-row visibility. The next Jellyfin playback and Apple TV Siri workflows are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -56,7 +56,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **iPhone caption outlines and shadows** | Eligible app-rendered Jellyfin text on iPhone has configurable outline and shadow on primary and secondary cues, with independent Standard and HDR outline preferences. |
 | Complete | **Portable text caption emphasis** | Eligible iPhone Jellyfin Direct Play preserves authored bold, italic and underline on app-rendered SubRip and WebVTT cues. |
 | Complete | **Secondary captions on saved Originals** | The same eligible iPhone Jellyfin episode retains the exact secondary selection or Off between online playback and its saved Original. |
-| In progress | **PGS on converted iPhone downloads** | Save and play exact Jellyfin embedded PGS as sidecar for an eligible converted MP4 while retaining its original source timing. |
+| Complete | **PGS on converted iPhone downloads** | Eligible Jellyfin Mobile MP4 movies retain exact embedded PGS as an optional sidecar with original timing and independent text. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Complete | **Next Up after automatic Credits** | Eligible iPhone Jellyfin Direct Play episodes show early Next Up after automatic Credits reaches a playable post-credits scene, when enabled. |
 | Complete | **Recap, Preview and Commercial markers** | Eligible iPhone Jellyfin Direct Play episodes offer independent Ask, Automatic and Off settings and respect the original EDL clock. |
@@ -314,7 +314,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Guide favorites, channel preview, Watch Live, recording scheduling and confirmed iPhone series edits from playback and confirmed Series Recordings edits on iPhone and iPad. Apple TV restores the current viewer’s last visible tuned channel on fresh Guide entry.
 - Growing-recording playback and completion on covered routes, including Apple TV continuation. iPhone Jellyfin shows the current programme in auto-hiding controls and retunes the exact channel after confirmed session and tuner closure.
 - iPhone Jellyfin supports matching saved Originals from Home activity, Details, eligible manual episode changes, early Credits and terminal Next Up, and Moonbase sync for future download quality, Wi-Fi and storage policy. Eligible watched manual downloads support Ask Me or timed removal with individual and Series Keep.
-- Optional Aether offline Matroska and M2TS support, with exact extracted picture subtitles where Jellyfin provides them.
+- Optional Aether offline Matroska and M2TS support, plus exact extracted embedded PGS in eligible iPhone Jellyfin Mobile MP4 downloads.
 
 ### Home, search and library
 
