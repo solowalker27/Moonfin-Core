@@ -546,6 +546,40 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedStockAppleTVJellyfinDetailsSectionViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_JELLYFIN_DETAIL_SECTIONS_"
+        guard let origin = environment[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
+              let name = environment[prefix + "USER"], let password = environment[prefix + "PASSWORD"],
+              let peer = environment[prefix + "PEER"], let peerPassword = environment[prefix + "PEER_PASSWORD"],
+              let bytes = environment[prefix + "STOCK"].map({ Data($0.utf8) }) else {
+            throw XCTSkip("Seed only the two disposable stock Apple TV Details Section viewers.")
+        }
+        struct Stock: Decodable { let users: [String: String] }
+        let stock = try JSONDecoder().decode(Stock.self, from: bytes)
+        let defaults = UserDefaults.standard
+        let accounts = Accounts(demo: false, defaults: defaults)
+        var styles = NativeDetailStylePreferences(data: Data())
+        var viewers: [ServerSession] = []
+        for (username, secret) in [(name, password), (peer, peerPassword)] {
+            let session = try await MediaServer.signIn(baseURL: origin, kind: .jellyfin, username: username,
+                                                      password: secret, deviceID: accounts.deviceID)
+            XCTAssertEqual(session.userName, username)
+            XCTAssertEqual(session.userID, stock.users[username])
+            styles.set(.modern, for: session.accountID)
+            viewers.append(session)
+        }
+        XCTAssertNotEqual(viewers[0].accountID, viewers[1].accountID)
+        try AccountKeychain().save(viewers)
+        defaults.set(styles.data, forKey: NativeDetailStylePreferences.storageKey)
+        defaults.removeObject(forKey: "jellyfinDetailSectionsByAccount")
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(AccountStartupBehavior.lastUsed.rawValue, forKey: "startupAccountBehavior")
+        defaults.set(viewers[0].accountID, forKey: "activeAccount")
+    }
+
+    @MainActor
     func testSeedAppleTVStockHomeAccountViewers() async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_HOME_ACCOUNT_"

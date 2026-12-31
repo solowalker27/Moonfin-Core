@@ -1,4 +1,3 @@
-#if os(iOS)
 import SwiftUI
 
 struct JellyfinDetailSections {
@@ -27,8 +26,10 @@ struct JellyfinDetailSections {
 
         @MainActor
         init?(accounts: Accounts?, session: ServerSession?, restricted: Bool) {
-            guard UIDevice.current.userInterfaceIdiom == .phone, !restricted,
-                  let accounts, !accounts.kidsMode.isEnabled,
+            #if os(iOS)
+            guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+            #endif
+            guard !restricted, let accounts, !accounts.kidsMode.isEnabled,
                   let session, session.kind == .jellyfin, !session.token.isEmpty, accounts.active == session else { return nil }
             self.session = session
             revision = accounts.activeProfileRevision
@@ -77,8 +78,10 @@ struct JellyfinDetailSectionsSettings: View {
     let owner: JellyfinDetailSections.Viewer
     let isCurrent: @MainActor () -> Bool
     @AppStorage(JellyfinDetailSections.Preferences.storageKey) private var preferencesData = Data()
+    #if os(iOS)
     @State private var capableViewer: JellyfinDetailSections.Viewer?
     @State private var seerrViewer: JellyfinDetailSections.Viewer?
+    #endif
 
     private var preference: JellyfinDetailSections.Visibility {
         JellyfinDetailSections.Preferences(data: preferencesData).visibility(accountID: owner.session.accountID)
@@ -99,6 +102,7 @@ struct JellyfinDetailSectionsSettings: View {
             }
         }
         .navigationTitle("Details Sections")
+        #if os(iOS)
         .task(id: owner.revision) {
             capableViewer = nil
             guard isCurrent(), await TitleReviewClient(server: MediaServer(session: owner.session)).supportsJellyfinReviews(),
@@ -112,9 +116,16 @@ struct JellyfinDetailSectionsSettings: View {
                   !Task.isCancelled, isCurrent() else { return }
             seerrViewer = owner
         }
+        #endif
     }
 
     private func isAvailable(_ section: JellyfinDetailSections.Section) -> Bool {
+        #if os(tvOS)
+        switch section {
+        case .cast, .crew, .studios, .extras, .moreLikeThis: true
+        case .collections, .reviews, .missingCollectionMovies: false
+        }
+        #else
         switch section {
         case .reviews: capableViewer == owner
         case .missingCollectionMovies:
@@ -123,6 +134,6 @@ struct JellyfinDetailSectionsSettings: View {
             )
         default: true
         }
+        #endif
     }
 }
-#endif

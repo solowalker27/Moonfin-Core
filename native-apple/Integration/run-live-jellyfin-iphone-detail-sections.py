@@ -39,6 +39,10 @@ UNIT = 'MoonfinNativeTests/TitleReviewTests/testJellyfinDetailsSectionsKeepViewe
 UI = 'MoonfinNativeUITests/JellyfinDetailSectionsUITests/testStockJellyfinHidesExactDetailsSectionsAndReviewRequests'
 
 
+TV_SEED = 'MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedStockAppleTVJellyfinDetailsSectionViewers'
+TV_UI = 'MoonfinNativeTVUITests/JellyfinDetailSectionsUITests/testStockAppleTVJellyfinDetailsSectionsHideAndRestoreForExactViewer'
+
+
 def media(root):
     primary = root / 'sample.mp4'
     subprocess.run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-f','lavfi','-i',
@@ -138,7 +142,7 @@ class Relay(LIBRARY['LibraryRelay']):
                 if self.command=='GET' and target=='state':
                     return self.reply(200,json.dumps(self.server.receipt).encode())
             return self.reply(404)
-        if url.path in {'/Moonfin/Ping','/Moonfin/Tmdb/Reviews'}:
+        if not self.server.tv and url.path in {'/Moonfin/Ping','/Moonfin/Tmdb/Reviews'}:
             viewer = self.viewer()
             with self.server.lock:
                 supported = self.server.supported
@@ -167,6 +171,15 @@ class Relay(LIBRARY['LibraryRelay']):
             # The common relay stores the primary account token after returning the response. Both test viewers need scope here.
             return
         with self.server.lock:
+            if self.server.tv and self.command == 'GET':
+                match = re.fullmatch(r'(?:/Users/([^/]+))?/Items/([^/]+)', path, re.IGNORECASE)
+                if match and match[2] in (self.server.stock['movie'], self.server.stock['series']):
+                    viewer = self.viewer()
+                    user = match[1] or query.get('userid')
+                    self.server.receipt['details'].append(dict(
+                        item=match[2], viewer=viewer, status=status,
+                        authorized=viewer is not None and user == self.server.stock['users'][viewer],
+                    ))
             if path.endswith('/PlaybackInfo') or path.startswith('/Sessions/Playing'):
                 self.server.receipt['transport'].append(path)
             if self.command not in ('GET','HEAD') and path!='/Users/AuthenticateByName':
@@ -185,26 +198,44 @@ class Relay(LIBRARY['LibraryRelay']):
     do_GET = exchange
     do_POST = exchange
     do_DELETE = exchange
+    do_PUT = exchange
+    do_PATCH = exchange
+    do_HEAD = exchange
 
 
 def run(args):
-    with TemporaryDirectory(prefix='moonfin-stock-iphone-detail-sections-') as directory:
+    platform = 'tv' if args.tv else 'iphone'
+    with TemporaryDirectory(prefix=f'moonfin-stock-{platform}-detail-sections-') as directory:
         root=Path(directory)
         media(root)
         (root/'config').mkdir()
         container=subprocess.check_output([
-            'docker','run','--rm','--detach','--publish','127.0.0.1::8096','--label','org.moonfin.fixture=iphone-details-sections',
+            'docker','run','--rm','--detach','--publish','127.0.0.1::8096','--label',f'org.moonfin.fixture={platform}-details-sections',
             '--mount',f'type=bind,source={root / "config"},target=/config',
             '--mount',f'type=bind,source={root / "media"},target=/media,readonly',IMAGE,
         ],text=True).strip()
         try:
             origin='http://'+subprocess.check_output(['docker','port',container,'8096/tcp'],text=True).strip()
+            resources = dict(container=container, temporary=str(root), stockPort=urlsplit(origin).port)
+            print('Owned stock resources: ' + json.dumps(resources), flush=True)
             stock,passwords=seed(origin)
+            if args.tv:
+                for viewer, identifier in stock['users'].items():
+                    ordinary = DVR['Jellyfin'](origin)
+                    login = ordinary.request('/Users/AuthenticateByName','POST',{'Username':viewer,'Pw':passwords[viewer]})
+                    assert login['User']['Id'] == identifier and not login['User']['Policy']['IsAdministrator']
+                    ordinary.authorization += f', Token="{login["AccessToken"]}"'
+                    series = ordinary.request(f'/Users/{identifier}/Items/{stock["series"]}')
+                    assert series['Id']==stock['series'] and series['Type']=='Series'
+                    assert {(row['Name'],row['Type']) for row in series['People']} >= {(CAST,'Actor'),(CREW,'Director')}
             if args.probe_only:
                 args.receipt.write_text(json.dumps(stock,indent=2)+'\n')
                 return
             with ThreadingHTTPServer(('127.0.0.1',0),Relay) as relay:
+                resources['relayPort'] = relay.server_port
+                print('Owned fixture resources: ' + json.dumps(resources), flush=True)
                 relay.upstream=urlsplit(origin)
+                relay.tv=args.tv
                 relay.viewer_id=stock['users'][VIEWER]
                 relay.stock=stock
                 relay.lock=Lock()
@@ -214,27 +245,41 @@ def run(args):
                 relay.fixture_key=secrets.token_urlsafe(24)
                 relay.supported=True
                 relay.receipt=dict(reviews=[],pings=[],transport=[],writes=[])
+                if args.tv:
+                    relay.receipt['details']=[]
                 thread=Thread(target=relay.serve_forever,daemon=True)
                 thread.start()
                 data=dict(URL=f'http://127.0.0.1:{relay.server_port}',USER=VIEWER,PASSWORD=passwords[VIEWER],
                           PEER=PEER,PEER_PASSWORD=passwords[PEER],KEY=relay.fixture_key,STOCK=json.dumps(stock))
                 env=dict(os.environ,**{'TEST_RUNNER_MOONFIN_JELLYFIN_DETAIL_SECTIONS_'+key:value for key,value in data.items()})
-                selectors=[UI] if args.ui_only else [UNIT,UI]
+                selectors=[TV_SEED,TV_UI] if args.tv else ([UI] if args.ui_only else [UNIT,UI])
+                scheme='MoonfinNativeTV' if args.tv else 'MoonfinNative'
+                command=['xcodebuild','test-without-building','-xctestrun',str(args.xctestrun.resolve())] if args.xctestrun else [
+                    'xcodebuild','test','-project',str(NATIVE/'MoonfinNative.xcodeproj'),'-scheme',scheme,
+                    '-derivedDataPath',str(args.derived_data.resolve()),'-jobs','3','CODE_SIGN_IDENTITY=-',
+                    'COMPILER_INDEX_STORE_ENABLE=NO',
+                ]
                 try:
-                    subprocess.run(['xcodebuild','test','-project',str(NATIVE/'MoonfinNative.xcodeproj'),'-scheme','MoonfinNative',
-                                    '-destination','id='+args.device,'-derivedDataPath',str(args.derived_data),'-jobs','3',
-                                    '-parallel-testing-enabled','NO','CODE_SIGN_IDENTITY=-','COMPILER_INDEX_STORE_ENABLE=NO',
-                                    *['-only-testing:'+selector for selector in selectors],'-resultBundlePath',str(args.result_bundle)],
+                    subprocess.run([*command,'-destination','id='+args.device,'-parallel-testing-enabled','NO',
+                                    *['-only-testing:'+selector for selector in selectors],'-resultBundlePath',str(args.result_bundle.resolve())],
                                    check=True,env=env)
                     result=json.loads(subprocess.check_output(['xcrun','xcresulttool','get','test-results','summary','--path',str(args.result_bundle)]))
                     assert (result['passedTests'],result['failedTests'],result['skippedTests'])==(len(selectors),0,0)
-                    assert all(entry['viewer'] in (VIEWER,PEER) and entry['supported'] for entry in relay.receipt['reviews'])
-                    assert any(not entry['supported'] and entry['viewer']==VIEWER for entry in relay.receipt['pings'])
+                    if args.tv:
+                        actual = relay.receipt['details']
+                        assert all(entry['authorized'] and entry['status']==200 for entry in actual),actual
+                        assert {(entry['viewer'],entry['item']) for entry in actual} == {
+                            (VIEWER,stock['movie']), (VIEWER,stock['series']), (PEER,stock['movie']),
+                        },actual
+                        assert not relay.receipt['reviews'] and not relay.receipt['pings']
+                    else:
+                        assert all(entry['viewer'] in (VIEWER,PEER) and entry['supported'] for entry in relay.receipt['reviews'])
+                        assert any(not entry['supported'] and entry['viewer']==VIEWER for entry in relay.receipt['pings'])
                     assert not relay.receipt['transport'] and not relay.receipt['writes'],relay.receipt
                 finally:
                     relay.shutdown()
                     thread.join()
-                    args.receipt.write_text(json.dumps({'stock':stock,**relay.receipt},indent=2)+'\n')
+                    args.receipt.write_text(json.dumps({'stock':stock,'resources':resources,**relay.receipt},indent=2)+'\n')
         finally:
             subprocess.run(['docker','stop',container],stdout=subprocess.DEVNULL,check=True)
 
@@ -247,8 +292,11 @@ def main():
     parser.add_argument('--receipt',required=True,type=Path)
     parser.add_argument('--probe-only',action='store_true')
     parser.add_argument('--ui-only',action='store_true')
+    parser.add_argument('--tv',action='store_true')
+    parser.add_argument('--xctestrun',type=Path)
     args=parser.parse_args()
-    if not args.probe_only and (not args.device or args.derived_data is None or args.result_bundle is None or args.result_bundle.exists()):
+    if not args.probe_only and (not args.device or (args.xctestrun is None and args.derived_data is None)
+                                or args.result_bundle is None or args.result_bundle.exists()):
         parser.error('Supply the simulator, derived data and a new signed result bundle.')
     run(args)
 

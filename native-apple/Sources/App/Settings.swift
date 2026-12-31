@@ -149,8 +149,8 @@ struct MoonfinSettingsView: View {
         let platform = SettingsSearchIndex.Scope.Platform.tv
         #endif
         if offersLibraryCollectionGrouping { verified.insert(.libraryCollectionGrouping) }
-        #if os(iOS)
         if detailSectionsViewer != nil { verified.insert(.detailSections) }
+        #if os(iOS)
         if libraryPosterViewer != nil { verified.insert(.libraryPosterPresentation) }
         #endif
         if offersSkipAutoHide { verified.insert(.skipAutoHide) }
@@ -592,11 +592,9 @@ struct MoonfinSettingsView: View {
         case .mediaBarSources: return AnyView(mediaBarSourcesSettings)
         case .detailStyle: return AnyView(detailStyleSettings)
         case .detailSections:
-            #if os(iOS)
             if let owner = detailSectionsViewer {
                 return AnyView(JellyfinDetailSectionsSettings(owner: owner, isCurrent: { detailSectionsViewer == owner }))
             }
-            #endif
             return AnyView(EmptyView())
         case .screensaver: return AnyView(screensaverSettings)
         case .topShelf:
@@ -863,12 +861,10 @@ struct MoonfinSettingsView: View {
         }
     }
 
-    #if os(iOS)
     private var detailSectionsViewer: JellyfinDetailSections.Viewer? {
         guard !demo else { return nil }
         return .init(accounts: accounts, session: accounts.active, restricted: kidsModePolicy.enabled)
     }
-    #endif
 
     @ViewBuilder private var appearanceSettings: some View {
         Section("Appearance") {
@@ -933,7 +929,6 @@ struct MoonfinSettingsView: View {
                 .accessibilityValue(detailStyle.wrappedValue.title)
             }
             .accessibilityIdentifier("settings.detailStyle")
-            #if os(iOS)
             if let owner = detailSectionsViewer {
                 NavigationLink {
                     JellyfinDetailSectionsSettings(owner: owner, isCurrent: { detailSectionsViewer == owner })
@@ -942,7 +937,6 @@ struct MoonfinSettingsView: View {
                 }
                 .accessibilityIdentifier("settings.details-sections")
             }
-            #endif
             NavigationLink {
                 ThemeStoreView()
             } label: {

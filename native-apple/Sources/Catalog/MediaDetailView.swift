@@ -34,8 +34,8 @@ struct MediaDetailView: View {
     @State private var checkedTrailersFor: String?
     @State private var discoveredTrailer: (TrailerLookup, TrailerChoice)?
     @State private var loadedReviews: (lookup: ReviewLookup, reviews: [TitleReview])?
-    #if os(iOS)
     @AppStorage(JellyfinDetailSections.Preferences.storageKey) private var detailSectionsData = Data()
+    #if os(iOS)
     @AppStorage(SeerrDiscoveryPreferences.storageKey) private var seerrContentData = Data()
     @State private var loadedMissingBoxSetMovies: (lookup: MissingBoxSetLookup, source: JellyfinBoxSetSeerrMovies?)?
     @State private var loadedLocalIssue: (lookup: LocalIssueLookup, source: JellyfinLocalSeerrIssueSource?)?
@@ -436,9 +436,11 @@ struct MediaDetailView: View {
         var verifiedRevision: UUID?
     }
 
-    #if os(iOS)
     private var detailSectionsViewer: JellyfinDetailSections.Viewer? {
         guard ["Movie", "Series"].contains(item.type), current.id == item.id, current.type == item.type else { return nil }
+        #if os(tvOS)
+        guard quickLookActions == nil else { return nil }
+        #endif
         return .init(accounts: accounts, session: catalog.server?.session, restricted: kidsModePolicy.enabled)
     }
 
@@ -447,6 +449,7 @@ struct MediaDetailView: View {
         return JellyfinDetailSections.Preferences(data: detailSectionsData).visibility(accountID: viewer.session.accountID)
     }
 
+    #if os(iOS)
     private var ordinaryBoxSetViewer: JellyfinDetailSections.Viewer? {
         guard item.type == "BoxSet", current.id == item.id, current.type == item.type,
               libraryGenreCollectionScope == nil, quickLookActions == nil else { return nil }
@@ -613,42 +616,26 @@ struct MediaDetailView: View {
     }
 
     private var visibleCredits: [MediaItem.Person] {
-        let credits = current.people ?? []
-        #if os(iOS)
-        return detailSectionsVisibility.people(credits)
-        #else
-        return credits
-        #endif
+        detailSectionsVisibility.people(current.people ?? [])
     }
 
     private var peopleSectionLabel: Text? {
-        #if os(iOS)
         let setting = detailSectionsVisibility
         if !setting.shows(.cast), setting.shows(.crew) { return Text("Directors and Writers") }
         if setting.shows(.cast), !setting.shows(.crew) { return Text("Cast") }
-        #endif
         return nil
     }
 
     private var visibleStudioItems: [MediaItem] {
-        #if os(iOS)
-        if !detailSectionsVisibility.shows(.studios) { return [] }
-        #endif
-        return studioItems
+        detailSectionsVisibility.shows(.studios) ? studioItems : []
     }
 
     private var visibleExtras: [MediaItem] {
-        #if os(iOS)
-        if !detailSectionsVisibility.shows(.extras) { return [] }
-        #endif
-        return extras
+        detailSectionsVisibility.shows(.extras) ? extras : []
     }
 
     private var visibleRelated: [MediaItem] {
-        #if os(iOS)
-        if !detailSectionsVisibility.shows(.moreLikeThis) { return [] }
-        #endif
-        return related
+        detailSectionsVisibility.shows(.moreLikeThis) ? related : []
     }
 
     private var reviewLookup: ReviewLookup? {
@@ -3610,7 +3597,6 @@ struct MediaDetailView: View {
 
     private func personShelf(_ people: [MediaItem.Person]) -> some View {
         let heading: String
-        #if os(iOS)
         if !detailSectionsVisibility.shows(.cast) && detailSectionsVisibility.shows(.crew) {
             heading = String(localized: "Directors and Writers")
         } else if detailSectionsVisibility.shows(.cast) && !detailSectionsVisibility.shows(.crew) {
@@ -3618,9 +3604,6 @@ struct MediaDetailView: View {
         } else {
             heading = "Cast and Crew"
         }
-        #else
-        heading = "Cast and Crew"
-        #endif
         return shelf(heading, items: castItems(people))
     }
 

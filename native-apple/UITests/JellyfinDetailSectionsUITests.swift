@@ -621,3 +621,237 @@ final class JellyfinDetailSectionsUITests: XCTestCase {
     }
 }
 #endif
+
+#if os(tvOS)
+import XCTest
+
+final class JellyfinDetailSectionsUITests: XCTestCase {
+    // Pinned Details sections follow the active viewer and leave ordinary native Details navigation intact.
+    @MainActor
+    func testStockAppleTVJellyfinDetailsSectionsHideAndRestoreForExactViewer() throws {
+        struct Stock: Decodable {
+            let movies, shows, movie, series, actor, director: String
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_JELLYFIN_DETAIL_SECTIONS_"
+        guard let bytes = environment[prefix + "STOCK"].map({ Data($0.utf8) }),
+              let username = environment[prefix + "USER"], let peer = environment[prefix + "PEER"] else {
+            throw XCTSkip("Use the isolated Apple TV stock Jellyfin Details Sections fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: bytes)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let preferences = ["cast", "crew", "studios", "extras", "moreLikeThis"]
+        let sections = ["cast", "studios", "extras", "related"]
+
+        func node(_ identifier: String) -> XCUIElement { app.descendants(matching: .any)[identifier].firstMatch }
+        func card(_ identifier: String) -> XCUIElement { app.buttons["catalog.item." + identifier].firstMatch }
+        func focused(_ target: XCUIElement) -> Bool {
+            target.exists && (target.hasFocus ||
+                target.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus) ||
+                app.cells.containing(target.elementType, identifier: target.identifier)
+                    .allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func waitForFocus(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let event = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(target) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [event], timeout: 5), .completed, app.debugDescription, file: file, line: line)
+        }
+        func move(_ direction: XCUIRemote.Button, to target: XCUIElement, attempts: Int = 10,
+                  file: StaticString = #filePath, line: UInt = #line) {
+            for _ in 0..<attempts where !focused(target) { remote.press(direction) }
+            waitForFocus(target, file: file, line: line)
+        }
+        func tab(_ name: String) {
+            let bar = app.tabBars.firstMatch
+            let target = bar.buttons[name].firstMatch
+            func focusedTab() -> XCUIElement? { bar.buttons.allElementsBoundByIndex.first(where: \.hasFocus) }
+            for _ in 0..<28 where focusedTab() == nil { remote.press(.up) }
+            for _ in 0..<8 where !focused(target) {
+                guard let current = focusedTab() else { break }
+                remote.press(current.frame.midX < target.frame.midX ? .right : .left)
+            }
+            waitForFocus(target)
+        }
+        func openPreferences() {
+            tab("Settings")
+            let link = app.buttons["settings.details-sections"].firstMatch
+            let row = app.cells.containing(.button, identifier: "settings.details-sections").firstMatch
+            for _ in 0..<26 where !row.hasFocus && !link.hasFocus { remote.press(.down) }
+            waitForFocus(link)
+            remote.press(.select)
+            XCTAssertTrue(setting("cast").waitForExistence(timeout: 8), app.debugDescription)
+            for separate in ["reviews", "collections", "missingCollectionMovies"] {
+                XCTAssertFalse(setting(separate).exists)
+            }
+        }
+        func closePreferences() {
+            remote.press(.menu)
+            waitForFocus(node("settings.details-sections"))
+            XCTAssertFalse(setting("cast").exists)
+            // Reopen from Home to verify the scoped preference survived app termination.
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+        }
+        func setting(_ key: String) -> XCUIElement { node("settings.details-sections." + key) }
+        func expectValue(_ key: String, enabled: Bool) {
+            let target = setting(key)
+            let value = enabled ? "1" : "0"
+            let event = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in target.value as? String == value }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [event], timeout: 5), .completed, key + " " + app.debugDescription)
+        }
+        func set(_ key: String, enabled: Bool) {
+            let row = setting(key)
+            let orderedRows = preferences.map(setting)
+            for _ in 0..<8 where !focused(row) {
+                if let current = orderedRows.first(where: focused) {
+                    remote.press(current.frame.midY < row.frame.midY ? .down : .up)
+                } else {
+                    remote.press(.down)
+                }
+            }
+            waitForFocus(row)
+            expectValue(key, enabled: !enabled)
+            remote.press(.select)
+            expectValue(key, enabled: enabled)
+            waitForFocus(row)
+        }
+        func titleTab(_ key: String) -> XCUIElement { app.buttons["detail.tabs." + key].firstMatch }
+        func selectCast() {
+            let cast = titleTab("cast")
+            XCTAssertTrue(cast.waitForExistence(timeout: 8), app.debugDescription)
+            if cast.isSelected { return }
+            let tabs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "detail.tabs."))
+            for _ in 0..<8 where !focused(cast) {
+                if let tab = tabs.allElementsBoundByIndex.first(where: \.hasFocus) {
+                    remote.press(tab.frame.midX < cast.frame.midX ? .right : .left)
+                } else {
+                    remote.press(.down)
+                }
+            }
+            waitForFocus(cast)
+            remote.press(.select)
+            XCTAssertTrue(cast.isSelected, app.debugDescription)
+        }
+        func openTitle(isSeries: Bool) -> XCUIElement {
+            tab("Libraries")
+            let library = node("catalog.library." + (isSeries ? stock.shows : stock.movies))
+            move(.down, to: library, attempts: 10)
+            remote.press(.select)
+            let title = card(isSeries ? stock.series : stock.movie)
+            XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<6 where !focused(title) {
+                let other = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "catalog.item."))
+                    .allElementsBoundByIndex.first(where: \.hasFocus)
+                if let other, abs(other.frame.midY - title.frame.midY) < 25 {
+                    remote.press(other.frame.midX < title.frame.midX ? .right : .left)
+                } else {
+                    remote.press(.down)
+                }
+            }
+            waitForFocus(title)
+            remote.press(.select)
+            XCTAssertTrue(node("detail.style.modern").waitForExistence(timeout: 8), app.debugDescription)
+            let primary = isSeries ? titleTab("seasons") : app.buttons["detail.play"].firstMatch
+            XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+            return title
+        }
+        func backFromTitle(_ tile: XCUIElement) {
+            remote.press(.menu)
+            XCTAssertTrue(node("detail.style.modern").waitForNonExistence(timeout: 8))
+            waitForFocus(tile)
+            remote.press(.menu)
+            XCTAssertTrue(node("catalog.library." + stock.movies).waitForExistence(timeout: 8))
+        }
+        func movieSections(visible: Bool) {
+            for key in sections {
+                let target = titleTab(key)
+                XCTAssertTrue(visible ? target.waitForExistence(timeout: 8) : target.waitForNonExistence(timeout: 8),
+                              key + " " + app.debugDescription)
+            }
+        }
+        func switchAccount(_ username: String) {
+            tab("Home")
+            let account = app.navigationBars["Home"].buttons["Switch or Add Account"].firstMatch
+            let together = app.navigationBars["Home"].buttons["Watch Together"].firstMatch
+            for _ in 0..<8 where !focused(account) {
+                if focused(together) { remote.press(.left) }
+                else if focused(app.tabBars.buttons["Home"].firstMatch) { remote.press(.down) }
+                else { remote.press(.up) }
+            }
+            waitForFocus(account)
+            remote.press(.select)
+            let chooser = app.navigationBars["Connect to a Server"].firstMatch
+            XCTAssertTrue(chooser.waitForExistence(timeout: 8), app.debugDescription)
+            let saved = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", username + ",")).firstMatch
+            XCTAssertTrue(saved.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<12 where !saved.hasFocus { remote.press(.up) }
+            for _ in 0..<5 where !saved.hasFocus { remote.press(.down) }
+            waitForFocus(saved)
+            remote.press(.select)
+            XCTAssertTrue(chooser.waitForNonExistence(timeout: 10), app.debugDescription)
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        var title = openTitle(isSeries: false)
+        movieSections(visible: true)
+        selectCast()
+        XCTAssertTrue(card(stock.actor).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(card(stock.director).exists)
+        backFromTitle(title)
+        title = openTitle(isSeries: true)
+        XCTAssertTrue(titleTab("seasons").waitForExistence(timeout: 8))
+        XCTAssertTrue(titleTab("cast").waitForExistence(timeout: 8), app.debugDescription)
+        backFromTitle(title)
+
+        openPreferences()
+        for key in preferences { expectValue(key, enabled: true) }
+        for key in ["cast", "studios", "extras", "moreLikeThis"] { set(key, enabled: false) }
+        closePreferences()
+        title = openTitle(isSeries: false)
+        selectCast()
+        XCTAssertTrue(card(stock.director).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card(stock.actor).exists)
+        for key in ["studios", "extras", "related"] { XCTAssertFalse(titleTab(key).exists, key) }
+        backFromTitle(title)
+
+        openPreferences()
+        set("crew", enabled: false)
+        closePreferences()
+        title = openTitle(isSeries: false)
+        movieSections(visible: false)
+        backFromTitle(title)
+        title = openTitle(isSeries: true)
+        XCTAssertTrue(titleTab("seasons").waitForExistence(timeout: 8))
+        XCTAssertFalse(titleTab("cast").exists)
+        backFromTitle(title)
+
+        switchAccount(peer)
+        openPreferences()
+        for key in preferences { expectValue(key, enabled: true) }
+        closePreferences()
+        title = openTitle(isSeries: false)
+        movieSections(visible: true)
+        backFromTitle(title)
+
+        switchAccount(username)
+        openPreferences()
+        for key in preferences { set(key, enabled: true) }
+        closePreferences()
+        title = openTitle(isSeries: false)
+        movieSections(visible: true)
+        selectCast()
+        XCTAssertTrue(card(stock.actor).waitForExistence(timeout: 8))
+        XCTAssertTrue(card(stock.director).exists)
+        backFromTitle(title)
+        title = openTitle(isSeries: true)
+        XCTAssertTrue(titleTab("seasons").waitForExistence(timeout: 8))
+        XCTAssertTrue(titleTab("cast").waitForExistence(timeout: 8))
+        backFromTitle(title)
+    }
+}
+#endif
