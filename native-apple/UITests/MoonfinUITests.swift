@@ -11959,6 +11959,88 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(settled.redemptions, approved.redemptions)
     }
 
+    // The pinned TV sidebar account button switches the exact saved viewer from browsing.
+    @MainActor
+    func testStockJellyfinAppleTVHomeAccountSwitchesExactSavedViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_HOME_ACCOUNT_"
+        guard let data = environment[prefix + "STOCK"]?.data(using: .utf8) else {
+            throw XCTSkip("Run against the disposable stock Jellyfin Home account viewers.")
+        }
+        struct Viewer: Decodable {
+            let name: String
+            let item: String
+        }
+        struct Stock: Decodable {
+            let east: Viewer
+            let west: Viewer
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: data)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.navigationBars["Home"].firstMatch
+        let homeTab = app.tabBars.buttons["Home"].firstMatch
+        let account = home.buttons["Switch or Add Account"].firstMatch
+        let watchTogether = home.buttons["Watch Together"].firstMatch
+        let signIn = app.navigationBars["Connect to a Server"].firstMatch
+        let address = app.textFields["login.address"].firstMatch
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            if control.hasFocus || control.otherElements.allElementsBoundByIndex.contains(where: \.hasFocus) { return true }
+            let row = control.identifier.isEmpty ? app.cells[control.label].firstMatch
+                : app.cells.containing(.button, identifier: control.identifier).firstMatch
+            return row.exists && (row.hasFocus || row.otherElements.allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func expectHome(_ viewer: Viewer, excluding other: Viewer) {
+            XCTAssertTrue(signIn.waitForNonExistence(timeout: 12), app.debugDescription)
+            XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+            XCTAssertTrue(app.buttons["catalog.item." + viewer.item].waitForExistence(timeout: 12), app.debugDescription)
+            XCTAssertFalse(app.buttons["catalog.item." + other.item].exists, "A different saved viewer's private title must not remain.")
+        }
+        func openAccount() {
+            XCTAssertTrue(account.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<8 where !focused(account) {
+                if focused(watchTogether) {
+                    remote.press(.left)
+                } else if focused(homeTab) {
+                    remote.press(.down)
+                } else {
+                    remote.press(.up)
+                }
+            }
+            XCTAssertTrue(focused(account), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(signIn.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(address.exists, "The native chooser must keep the normal Add Account route.")
+        }
+        func selectSaved(_ viewer: Viewer) {
+            let button = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", viewer.name)).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<7 where !focused(button) { remote.press(.up) }
+            for _ in 0..<5 where !focused(button) { remote.press(.down) }
+            XCTAssertTrue(focused(button), app.debugDescription)
+            remote.press(.select)
+        }
+
+        expectHome(stock.east, excluding: stock.west)
+        openAccount()
+        remote.press(.menu)
+        expectHome(stock.east, excluding: stock.west)
+        XCTAssertTrue(focused(account), "One Menu must return to the same Home Account control. " + app.debugDescription)
+
+        openAccount()
+        selectSaved(stock.west)
+        expectHome(stock.west, excluding: stock.east)
+
+        openAccount()
+        selectSaved(stock.east)
+        expectHome(stock.east, excluding: stock.west)
+    }
+
     // The reference keeps servers independently of users in AuthenticationStore.removeUser.
     @MainActor
     func testAppleTVKeepsTheKnownJellyfinServerAfterRemovingItsLastAccount() async throws {

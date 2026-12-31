@@ -55,6 +55,9 @@ struct MoonfinLibraryShell: View {
 
     @State private var catalog: CatalogModel
     @State private var selectedTab: DestinationTab
+    #if os(tvOS)
+    @State private var showHomeAccounts = false
+    #endif
     @State private var initialFederatedItem: MediaItem?
     @State private var initialRestoredJellyfinTitle: MediaItem?
     @State private var initialFederatedGenre: GenreCategory?
@@ -346,6 +349,9 @@ struct MoonfinLibraryShell: View {
                 quickLook = nil
                 selectedTab = .home
                 if enabled {
+                    #if os(tvOS)
+                    showHomeAccounts = false
+                    #endif
                     playback = nil
                     syncPlay?.closeConnection()
                     watchParties?.disconnect()
@@ -1140,7 +1146,24 @@ struct MoonfinLibraryShell: View {
                                       runtimeTicks: item.runtimeTicks, isLive: isLive, activeRecording: item.activeRecording,
                                       recordingPlaybackReturn: item.recordingPlaybackReturn)
                              })
+                        #if os(tvOS)
+                        .sheet(isPresented: $showHomeAccounts) {
+                            NavigationStack {
+                                SignInView(accounts: accounts, cancel: { showHomeAccounts = false })
+                            }
+                        }
+                        #endif
                         .toolbar {
+                            #if os(tvOS)
+                            if let session, session.kind == .jellyfin, accounts.active == session, !kidsModePolicy.enabled {
+                                ToolbarItem {
+                                    Button("Switch or Add Account", systemImage: "person.crop.circle") {
+                                        showHomeAccounts = true
+                                    }
+                                    .accessibilityIdentifier("home.account")
+                                }
+                            }
+                            #endif
                             if !kidsModePolicy.enabled {
                                 #if os(iOS)
                                 ToolbarItem(placement: .topBarLeading) { ServerMessagesHomeButton() }

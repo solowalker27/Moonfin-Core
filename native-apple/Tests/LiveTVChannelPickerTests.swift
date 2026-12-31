@@ -546,6 +546,33 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVStockHomeAccountViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_HOME_ACCOUNT_"
+        guard let endpoint = environment[prefix + "URL"].flatMap(URL.init(string:)), endpoint.host == "127.0.0.1",
+              let eastName = environment[prefix + "EAST_NAME"], let eastPassword = environment[prefix + "EAST_PASSWORD"],
+              let westName = environment[prefix + "WEST_NAME"], let westPassword = environment[prefix + "WEST_PASSWORD"] else {
+            throw XCTSkip("Seed only the disposable Apple TV stock Jellyfin Home account fixture.")
+        }
+        let defaults = UserDefaults.standard
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let east = try await MediaServer.signIn(baseURL: endpoint, kind: .jellyfin, username: eastName,
+                                               password: eastPassword, deviceID: accounts.deviceID)
+        let west = try await MediaServer.signIn(baseURL: endpoint, kind: .jellyfin, username: westName,
+                                               password: westPassword, deviceID: accounts.deviceID)
+        XCTAssertEqual(east.baseURL, west.baseURL)
+        XCTAssertNotEqual(east.accountID, west.accountID)
+        XCTAssertNotEqual(east.userID, west.userID)
+        XCTAssertEqual(east.userName, eastName)
+        XCTAssertEqual(west.userName, westName)
+        try AccountKeychain().save([east, west])
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(AccountStartupBehavior.lastUsed.rawValue, forKey: "startupAccountBehavior")
+        defaults.set(east.accountID, forKey: "activeAccount")
+    }
+
+    @MainActor
     func testSeedAppleTVStockKnownJellyfinServerAccounts() async throws {
         let fixture = ProcessInfo.processInfo.environment
         guard let url = fixture["MOONFIN_TV_KNOWN_SERVER_FIXTURE"].flatMap(URL.init(string:)), url.host == "127.0.0.1",
