@@ -101235,6 +101235,29 @@
         }
       }
     },
+    "Import Upcoming Home Rows from Moonbase": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startseitenzeilen für kommende Veröffentlichungen aus Moonbase importieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar las filas de próximos estrenos desde Moonbase"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importer les rangées des prochaines sorties depuis Moonbase"
+          }
+        }
+      }
+    },
     "Import Upcoming Releases Merge from Moonbase": {
       "extractionState": "manual",
       "localizations": {
@@ -134469,6 +134492,29 @@
         }
       }
     },
+    "No Saved Upcoming Home Rows": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine Startseitenzeilen für kommende Veröffentlichungen gespeichert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay filas de próximos estrenos guardadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucune rangée des prochaines sorties enregistrée"
+          }
+        }
+      }
+    },
     "No Saved Upcoming Releases Merge Setting": {
       "extractionState": "manual",
       "localizations": {
@@ -161385,6 +161431,29 @@
         }
       }
     },
+    "Publish Upcoming Home Rows": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startseitenzeilen für kommende Veröffentlichungen veröffentlichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publicar las filas de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publier les rangées des prochaines sorties"
+          }
+        }
+      }
+    },
     "Publish Upcoming Releases Merge": {
       "extractionState": "manual",
       "localizations": {
@@ -186301,6 +186370,29 @@
         }
       }
     },
+    "Review and Publish Upcoming Home Rows": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startseitenzeilen für kommende Veröffentlichungen prüfen und veröffentlichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisar y publicar las filas de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier et publier les rangées des prochaines sorties"
+          }
+        }
+      }
+    },
     "Review and Publish Upcoming Releases Merge": {
       "extractionState": "manual",
       "localizations": {
@@ -189667,6 +189759,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "已儲存的主題"
+          }
+        }
+      }
+    },
+    "Saved Upcoming Home Rows Differ. Review Again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gespeicherte Startseitenzeilen für kommende Veröffentlichungen weichen ab. Erneut prüfen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las filas guardadas de próximos estrenos son distintas. Revísalas de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les rangées enregistrées des prochaines sorties diffèrent. Vérifiez-les à nouveau."
           }
         }
       }
@@ -244165,6 +244280,144 @@
         }
       }
     },
+    "Upcoming Home Rows Already Up to Date": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startseitenzeilen für kommende Veröffentlichungen sind bereits aktuell"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las filas de próximos estrenos ya están actualizadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les rangées des prochaines sorties sont déjà à jour"
+          }
+        }
+      }
+    },
+    "Upcoming Home Rows Could Not Be Imported": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startseitenzeilen für kommende Veröffentlichungen konnten nicht importiert werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron importar las filas de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible d’importer les rangées des prochaines sorties"
+          }
+        }
+      }
+    },
+    "Upcoming Home Rows Could Not Be Published": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startseitenzeilen für kommende Veröffentlichungen konnten nicht veröffentlicht werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron publicar las filas de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de publier les rangées des prochaines sorties"
+          }
+        }
+      }
+    },
+    "Upcoming Home Rows Imported": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startseitenzeilen für kommende Veröffentlichungen importiert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filas de próximos estrenos importadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rangées des prochaines sorties importées"
+          }
+        }
+      }
+    },
+    "Upcoming Home Rows Published": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startseitenzeilen für kommende Veröffentlichungen veröffentlicht"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filas de próximos estrenos publicadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rangées des prochaines sorties publiées"
+          }
+        }
+      }
+    },
+    "Upcoming Home Rows Sync": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startseitenzeilen für kommende Veröffentlichungen synchronisieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizar las filas de próximos estrenos en Inicio"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synchroniser les rangées des prochaines sorties sur l’accueil"
+          }
+        }
+      }
+    },
     "Upcoming Movies": {
       "extractionState": "manual",
       "localizations": {
@@ -245310,6 +245563,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "即將推出的劇集"
+          }
+        }
+      }
+    },
+    "Upcoming TV Shows": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kommende Serien"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Próximas series"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Séries à venir"
           }
         }
       }

@@ -322,6 +322,18 @@ private extension ReleaseCalendarSettingsView {
         case imported, absent, importRejected, upToDate, published, publishRejected, needsVerification, reviewAgain
 
         func title(for group: MoonbaseCalendarFilters.Group) -> LocalizedStringKey {
+            if group == .homeRows {
+                return switch self {
+                case .imported: "Upcoming Home Rows Imported"
+                case .absent: "No Saved Upcoming Home Rows"
+                case .importRejected: "Upcoming Home Rows Could Not Be Imported"
+                case .upToDate: "Upcoming Home Rows Already Up to Date"
+                case .published: "Upcoming Home Rows Published"
+                case .publishRejected: "Upcoming Home Rows Could Not Be Published"
+                case .needsVerification: "Calendar Publish Needs Verification"
+                case .reviewAgain: "Saved Upcoming Home Rows Differ. Review Again."
+                }
+            }
             if group == .views {
                 return switch self {
                 case .imported: "Calendar View Settings Imported"
@@ -454,6 +466,21 @@ private extension ReleaseCalendarSettingsView {
             }
             .disabled(calendarSyncWork != nil)
             .accessibilityIdentifier("calendar.preferences.upcoming-sync")
+            Menu("Upcoming Home Rows Sync", systemImage: "rectangle.grid.1x2") {
+                Button("Import Upcoming Home Rows from Moonbase", systemImage: "arrow.down.circle") {
+                    beginCalendarSync(.read(.homeRows), owner: owner)
+                }
+                .accessibilityIdentifier("calendar.preferences.import-home-rows")
+                if pendingCalendarPublish == nil {
+                    Button("Review and Publish Upcoming Home Rows", systemImage: "arrow.up.circle") {
+                        beginCalendarSync(.review(.homeRows), owner: owner)
+                    }
+                    .disabled(storedCalendarReceipts == nil)
+                    .accessibilityIdentifier("calendar.preferences.publish-home-rows")
+                }
+            }
+            .disabled(calendarSyncWork != nil)
+            .accessibilityIdentifier("calendar.preferences.upcoming-home-rows-sync")
             Menu("Calendar Views Sync", systemImage: "calendar") {
                 Button("Import Calendar View Settings from Moonbase", systemImage: "arrow.down.circle") {
                     beginCalendarSync(.read(.views), owner: owner)
@@ -546,9 +573,20 @@ private extension ReleaseCalendarSettingsView {
         case .upcoming: "Publish Upcoming Releases Settings"
         case .merge: "Publish Upcoming Releases Merge"
         case .views: "Publish Calendar View Settings"
+        case .homeRows: "Publish Upcoming Home Rows"
         }
         return NavigationStack {
             Form {
+                if let rows = patch.upcomingHomeRows {
+                    if let movies = rows.movies {
+                        LabeledContent("Upcoming Movies") { Text(movies ? "On" : "Off") }
+                            .accessibilityIdentifier("calendar.publish.review.home-rows.movies")
+                    }
+                    if let shows = rows.shows {
+                        LabeledContent("Upcoming TV Shows") { Text(shows ? "On" : "Off") }
+                            .accessibilityIdentifier("calendar.publish.review.home-rows.shows")
+                    }
+                }
                 if let views = patch.calendarViews {
                     if let display = views.display {
                         LabeledContent("Calendar Layout") { Text(display.title) }
@@ -669,6 +707,13 @@ private extension ReleaseCalendarSettingsView {
         }
         let group = work.action.group
         func localFields() -> MoonbaseCalendarFilters {
+            if group == .homeRows {
+                let layout = HomeLayout(data: homeLayoutData)
+                return .init(upcomingHomeRows: .init(
+                    movies: layout.isEnabled(row: HomeReleaseSection.movies.id, accountID: accountID),
+                    shows: layout.isEnabled(row: HomeReleaseSection.shows.id, accountID: accountID)
+                ))
+            }
             if group == .views {
                 return MoonbaseCalendarFilters(calendarViews: localOptions().viewPreferences ?? .init())
             }
@@ -692,6 +737,12 @@ private extension ReleaseCalendarSettingsView {
                 guard isUnedited() else { throw MediaServerError.invalidResponse }
                 guard let selection else {
                     calendarSyncOutcome = .absent
+                    return
+                }
+                if let rows = selection.filters.upcomingHomeRows {
+                    var layout = HomeLayout(data: homeLayoutData)
+                    if rows.apply(to: &layout, accountID: accountID) { homeLayoutData = layout.data }
+                    calendarSyncOutcome = .imported
                     return
                 }
                 if let merge = selection.filters.upcomingMerge?.enabled {

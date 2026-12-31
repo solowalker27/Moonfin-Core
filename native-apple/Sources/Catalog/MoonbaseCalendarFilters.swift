@@ -264,8 +264,130 @@ fileprivate extension MoonbaseCalendarViewChoices {
     }
 }
 
+struct MoonbaseUpcomingHomeRows: Codable, Equatable {
+    private static let moviesField = "enableRadarrCalendar"
+    private static let showsField = "enableSonarrCalendar"
+    private static let sectionKeys: Set<String> = [
+        "type", "kind", "enabled", "order", "serverId", "pluginSource",
+        "pluginSection", "pluginAdditionalData", "pluginDisplayText",
+    ]
+
+    var movies: Bool?
+    var shows: Bool?
+    private var sections: Data?
+
+    init(movies: Bool? = nil, shows: Bool? = nil) {
+        self.movies = movies
+        self.shows = shows
+    }
+
+    init(json: [String: Any]) throws {
+        movies = try MoonbaseCalendarFilters.boolean(Self.moviesField, in: json)
+        shows = try MoonbaseCalendarFilters.boolean(Self.showsField, in: json)
+        if let rows = try MoonbaseCalendarFilters.field("homeSections", in: json, cast: { $0 as? [[String: Any]] }) {
+            sections = try Self.encode(rows)
+        }
+    }
+
+    private var sectionRecords: [[String: Any]]? {
+        guard let sections else { return nil }
+        return (try? JSONSerialization.jsonObject(with: sections)) as? [[String: Any]]
+    }
+
+    private static func encode(_ rows: [[String: Any]]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys])
+    }
+
+    private static func rowIndex(_ section: HomeReleaseSection, in rows: [[String: Any]]) throws -> Int? {
+        let type = section == .movies ? "radarr_calendar" : "sonarr_calendar"
+        let matches = try rows.indices.filter { index in
+            let stored = try MoonbaseCalendarFilters.field("type", in: rows[index], cast: { $0 as? String })
+            return stored == type
+        }
+        guard matches.count < 2 else { throw MediaServerError.invalidResponse }
+        guard let index = matches.first else { return nil }
+        let row = rows[index]
+        let kind = try MoonbaseCalendarFilters.field("kind", in: row, cast: { $0 as? String })
+        guard kind == nil || kind == "builtin",
+              !Self.sectionKeys.subtracting(["type", "kind", "enabled", "order"]).contains(where: { field in
+                  MoonbaseHomeJSON.value(field, in: row).map { !($0 is NSNull) } == true
+              }) else { throw MediaServerError.invalidResponse }
+        return index
+    }
+
+    var wire: [String: Any] {
+        var fields: [String: Any] = [:]
+        fields[Self.moviesField] = movies
+        fields[Self.showsField] = shows
+        fields["homeSections"] = sectionRecords
+        return fields
+    }
+
+    func visible(_ section: HomeReleaseSection) -> Bool? {
+        guard let rows = sectionRecords, !rows.isEmpty else { return section == .movies ? movies : shows }
+        do {
+            guard let index = try Self.rowIndex(section, in: rows) else { return nil }
+            return try MoonbaseCalendarFilters.boolean("enabled", in: rows[index]) ?? true
+        } catch {
+            return nil
+        }
+    }
+
+    func inheriting(_ fallback: Self) -> Self {
+        var result = Self(movies: movies ?? fallback.movies, shows: shows ?? fallback.shows)
+        result.sections = sections ?? fallback.sections
+        return result
+    }
+
+    func patch(comparedWith remote: Self, owning mobile: Self) throws -> Self {
+        guard let current = remote.sectionRecords, !current.isEmpty else {
+            return .init(movies: movies == (remote.movies ?? false) ? nil : movies,
+                         shows: shows == (remote.shows ?? false) ? nil : shows)
+        }
+        let movie = try Self.rowIndex(.movies, in: current)
+        let show = try Self.rowIndex(.shows, in: current)
+        var patch = Self()
+        var rows = current
+        if let movie, let movies, movies != (try MoonbaseCalendarFilters.boolean("enabled", in: current[movie]) ?? true) {
+            patch.movies = movies
+            rows[movie]["enabled"] = movies
+        }
+        if let show, let shows, shows != (try MoonbaseCalendarFilters.boolean("enabled", in: current[show]) ?? true) {
+            patch.shows = shows
+            rows[show]["enabled"] = shows
+        }
+        guard patch.movies != nil || patch.shows != nil else { return patch }
+        guard mobile.sections == remote.sections,
+              current.allSatisfy({ Set($0.keys).isSubset(of: Self.sectionKeys) }) else {
+            throw MediaServerError.invalidResponse
+        }
+        patch.sections = try Self.encode(rows)
+        return patch
+    }
+
+    func contradicts(_ patch: Self, since original: Self) -> Bool {
+        func changed<Value: Equatable>(_ saved: Value?, _ desired: Value?, _ before: Value?) -> Bool {
+            desired != nil && saved != desired && saved != before
+        }
+        return changed(movies, patch.movies, original.movies) || changed(shows, patch.shows, original.shows)
+            || changed(sections, patch.sections, original.sections)
+    }
+
+    @discardableResult
+    func apply(to layout: inout HomeLayout, accountID: String) -> Bool {
+        var changed = false
+        for section in HomeReleaseSection.allCases {
+            if let enabled = visible(section), layout.isEnabled(row: section.id, accountID: accountID) != enabled {
+                layout.setEnabled(enabled, row: section.id, accountID: accountID)
+                changed = true
+            }
+        }
+        return changed
+    }
+}
+
 struct MoonbaseCalendarFilters: Codable, Equatable {
-    enum Group: Equatable { case filters, presentation, upcoming, merge, views }
+    enum Group: Equatable { case filters, presentation, upcoming, merge, views, homeRows }
 
     var showsMovies: Bool?
     var showsEpisodes: Bool?
@@ -275,8 +397,10 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     var upcomingReleases: MoonbaseUpcomingReleases?
     var upcomingMerge: MoonbaseUpcomingMerge?
     var calendarViews: MoonbaseCalendarViewChoices?
+    var upcomingHomeRows: MoonbaseUpcomingHomeRows?
 
     var group: Group {
+        if upcomingHomeRows != nil { return .homeRows }
         if calendarViews != nil { return .views }
         if upcomingMerge != nil { return .merge }
         if upcomingReleases != nil { return .upcoming }
@@ -285,7 +409,8 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
 
     private init(movies: Bool? = nil, episodes: Bool? = nil, specials: Bool? = nil, libraries: Set<String>? = nil,
                  presentation: MoonbaseCalendarPresentation? = nil, upcoming: MoonbaseUpcomingReleases? = nil,
-                 merge: MoonbaseUpcomingMerge? = nil, views: MoonbaseCalendarViewChoices? = nil) {
+                 merge: MoonbaseUpcomingMerge? = nil, views: MoonbaseCalendarViewChoices? = nil,
+                 homeRows: MoonbaseUpcomingHomeRows? = nil) {
         showsMovies = movies
         showsEpisodes = episodes
         showsSpecials = specials
@@ -294,6 +419,7 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
         upcomingReleases = upcoming
         upcomingMerge = merge
         calendarViews = views
+        upcomingHomeRows = homeRows
     }
 
     init(_ options: ReleaseCalendarPreferences.Options, group: Group = .filters) {
@@ -309,6 +435,8 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
             self.init(upcomingMergeEnabled: HomeReleaseCalendarOptions().merge)
         case .views:
             self.init(calendarViews: ReleaseCalendarViewPreferences())
+        case .homeRows:
+            self.init(upcomingHomeRows: .init())
         }
     }
 
@@ -324,7 +452,15 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
         self.init(views: .init(calendarViews))
     }
 
+    init(upcomingHomeRows: MoonbaseUpcomingHomeRows) {
+        self.init(homeRows: upcomingHomeRows)
+    }
+
     init(json: [String: Any] = [:], group: Group = .filters) throws {
+        if group == .homeRows {
+            self.init(homeRows: try .init(json: json))
+            return
+        }
         if group == .views {
             self.init(views: try .init(json: json))
             return
@@ -354,6 +490,7 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     }
 
     var isEmpty: Bool {
+        if let upcomingHomeRows { return upcomingHomeRows.wire.isEmpty }
         if let calendarViews { return calendarViews.wire.isEmpty }
         if let upcomingMerge { return upcomingMerge.enabled == nil }
         if let upcomingReleases { return upcomingReleases.wire.isEmpty }
@@ -362,6 +499,9 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     }
 
     func inheriting(_ fallback: Self) -> Self {
+        if let upcomingHomeRows {
+            return .init(homeRows: upcomingHomeRows.inheriting(fallback.upcomingHomeRows ?? .init()))
+        }
         if let calendarViews {
             return .init(views: calendarViews.inheriting(fallback.calendarViews ?? .init()))
         }
@@ -379,6 +519,7 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     }
 
     var wire: [String: Any] {
+        if let upcomingHomeRows { return upcomingHomeRows.wire }
         if let calendarViews { return calendarViews.wire }
         if let upcomingMerge {
             guard let enabled = upcomingMerge.enabled else { return [:] }
@@ -418,6 +559,9 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     func contains(_ patch: Self) -> Bool { patch.inheriting(self) == self }
 
     func contradicts(_ patch: Self, since original: Self) -> Bool {
+        if let upcomingHomeRows, let desired = patch.upcomingHomeRows {
+            return upcomingHomeRows.contradicts(desired, since: original.upcomingHomeRows ?? .init())
+        }
         if let calendarViews, let desired = patch.calendarViews {
             return calendarViews.contradicts(desired, since: original.calendarViews ?? .init())
         }
@@ -536,13 +680,21 @@ struct MoonbaseCalendarFilterSync {
         }
         let filters = initial.effective
         guard !filters.isEmpty else { return nil }
+        if let rows = filters.upcomingHomeRows,
+           !HomeReleaseSection.allCases.contains(where: { rows.visible($0) != nil }) { return nil }
         let libraries = try await confirm(initial, libraries: filters.libraryIDs, whileCurrent: whileCurrent)
         return Selection(filters: filters, authorizedLibraries: Set(libraries.map(\.id)))
     }
 
     func review(local: MoonbaseCalendarFilters, whileCurrent: () -> Bool) async throws -> Review? {
         let snapshot = try await raw(group: local.group, whileCurrent: whileCurrent)
-        let patch = local.changes(comparedWith: snapshot.effective)
+        let patch: MoonbaseCalendarFilters
+        if let rows = local.upcomingHomeRows {
+            patch = .init(upcomingHomeRows: try rows.patch(comparedWith: snapshot.effective.upcomingHomeRows ?? .init(),
+                                                           owning: snapshot.mobile.upcomingHomeRows ?? .init()))
+        } else {
+            patch = local.changes(comparedWith: snapshot.effective)
+        }
         let libraries = try await confirm(snapshot, libraries: patch.isEmpty ? nil : local.libraryIDs,
                                           whileCurrent: whileCurrent)
         guard !patch.isEmpty else { return nil }

@@ -475,6 +475,66 @@ NATIVE_TRANSLATIONS = {
         "it": "Alla fine del brano",
         "ja": "曲の終了時",
     },
+    "Upcoming Home Rows Sync": {
+        "de": "Startseitenzeilen für kommende Veröffentlichungen synchronisieren",
+        "es": "Sincronizar las filas de próximos estrenos en Inicio",
+        "fr": "Synchroniser les rangées des prochaines sorties sur l’accueil",
+    },
+    "Import Upcoming Home Rows from Moonbase": {
+        "de": "Startseitenzeilen für kommende Veröffentlichungen aus Moonbase importieren",
+        "es": "Importar las filas de próximos estrenos desde Moonbase",
+        "fr": "Importer les rangées des prochaines sorties depuis Moonbase",
+    },
+    "Review and Publish Upcoming Home Rows": {
+        "de": "Startseitenzeilen für kommende Veröffentlichungen prüfen und veröffentlichen",
+        "es": "Revisar y publicar las filas de próximos estrenos",
+        "fr": "Vérifier et publier les rangées des prochaines sorties",
+    },
+    "Publish Upcoming Home Rows": {
+        "de": "Startseitenzeilen für kommende Veröffentlichungen veröffentlichen",
+        "es": "Publicar las filas de próximos estrenos",
+        "fr": "Publier les rangées des prochaines sorties",
+    },
+    "Upcoming Home Rows Imported": {
+        "de": "Startseitenzeilen für kommende Veröffentlichungen importiert",
+        "es": "Filas de próximos estrenos importadas",
+        "fr": "Rangées des prochaines sorties importées",
+    },
+    "No Saved Upcoming Home Rows": {
+        "de": "Keine Startseitenzeilen für kommende Veröffentlichungen gespeichert",
+        "es": "No hay filas de próximos estrenos guardadas",
+        "fr": "Aucune rangée des prochaines sorties enregistrée",
+    },
+    "Upcoming Home Rows Could Not Be Imported": {
+        "de": "Startseitenzeilen für kommende Veröffentlichungen konnten nicht importiert werden",
+        "es": "No se pudieron importar las filas de próximos estrenos",
+        "fr": "Impossible d’importer les rangées des prochaines sorties",
+    },
+    "Upcoming Home Rows Already Up to Date": {
+        "de": "Startseitenzeilen für kommende Veröffentlichungen sind bereits aktuell",
+        "es": "Las filas de próximos estrenos ya están actualizadas",
+        "fr": "Les rangées des prochaines sorties sont déjà à jour",
+    },
+    "Upcoming Home Rows Published": {
+        "de": "Startseitenzeilen für kommende Veröffentlichungen veröffentlicht",
+        "es": "Filas de próximos estrenos publicadas",
+        "fr": "Rangées des prochaines sorties publiées",
+    },
+    "Upcoming Home Rows Could Not Be Published": {
+        "de": "Startseitenzeilen für kommende Veröffentlichungen konnten nicht veröffentlicht werden",
+        "es": "No se pudieron publicar las filas de próximos estrenos",
+        "fr": "Impossible de publier les rangées des prochaines sorties",
+    },
+    "Saved Upcoming Home Rows Differ. Review Again.": {
+        "de": "Gespeicherte Startseitenzeilen für kommende Veröffentlichungen weichen ab. Erneut prüfen.",
+        "es": "Las filas guardadas de próximos estrenos son distintas. Revísalas de nuevo.",
+        "fr": "Les rangées enregistrées des prochaines sorties diffèrent. Vérifiez-les à nouveau.",
+    },
+    "Upcoming TV Shows": {
+        "de": "Kommende Serien",
+        "es": "Próximas series",
+        "fr": "Séries à venir",
+    },
     "Use Previous Calendar Views on This Device": {
         "de": "Frühere Kalenderansichten auf diesem Gerät verwenden",
         "es": "Usar las vistas anteriores del calendario de este dispositivo",

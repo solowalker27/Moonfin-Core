@@ -5,6 +5,176 @@ import UIKit
 
 final class ReleaseCalendarPreferencesUITests: XCTestCase {
     @MainActor
+    func testSignedIPhoneTransfersUpcomingHomeRowsWithoutChangingCalendarOrInheritedLayout() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_UPCOMING_ROWS_"
+        guard let address = env[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let user = env[prefix + "USER"], let password = env[prefix + "PASSWORD"],
+              let key = env[prefix + "KEY"] else {
+            throw XCTSkip("Run with the installed Moonbase Upcoming Home row fixture.")
+        }
+        struct Receipt: Decodable {
+            let attempts, accepted, wrongViewer, mediaRequests, unexpectedWrites, appWrites: Int
+            let peerUnchanged, unrelatedPreserved, globalAndTVPreserved, lostAcknowledgement: Bool
+            let exactMobileValues, exactResolvedValues: Bool
+            let readsAfterLoss: [String]
+        }
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ control: XCUIElement, towardsTop: Bool = false) {
+            for attempt in 0..<10 {
+                if control.isHittable { break }
+                if (attempt < 5) == towardsTop { app.swipeDown() }
+                else { app.swipeUp() }
+            }
+            XCTAssertTrue(control.isHittable, app.debugDescription)
+            control.tap()
+        }
+
+        func tab(_ name: String) {
+            let target = app.tabBars.buttons[name].firstMatch
+            let collapsed = app.tabBars.buttons.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+            for _ in 0..<5 {
+                if target.isHittable { break }
+                if collapsed.exists && collapsed.isHittable { collapsed.tap() }
+                else { app.swipeDown() }
+            }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+        }
+
+        let settings = app.navigationBars["Calendar Settings"]
+        let calendar = app.navigationBars["Release Calendar"]
+        let movie = app.buttons["home.calendar.release.radarr:871:digital"].firstMatch
+        let episode = app.buttons["home.calendar.release.sonarr:872"].firstMatch
+        let rowsMenu = app.buttons["calendar.preferences.upcoming-home-rows-sync"].firstMatch
+        let importRows = app.buttons["calendar.preferences.import-home-rows"].firstMatch
+        let reviewRows = app.buttons["calendar.preferences.publish-home-rows"].firstMatch
+
+        func close(_ bar: XCUIElement) { tap(bar.buttons["BackButton"].firstMatch, towardsTop: true) }
+
+        func openSettings(revealTransfer: Bool = true) {
+            tab("Settings")
+            tap(app.buttons["settings.release-calendar"].firstMatch)
+            XCTAssertTrue(settings.waitForExistence(timeout: 8), app.debugDescription)
+            if revealTransfer { tap(rowsMenu) }
+        }
+
+        func status(_ title: String) {
+            let notice = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                "calendar.preferences.import-status", title)).firstMatch
+            for attempt in 0..<8 {
+                if notice.waitForExistence(timeout: 2) { break }
+                if attempt < 4 { app.swipeDown() } else { app.swipeUp() }
+            }
+            XCTAssertTrue(notice.exists, app.debugDescription)
+        }
+
+        func fixture(_ phase: String = "state") async throws -> Receipt {
+            let url = origin.appending(path: "fixture/upcoming-home-rows/" + phase)
+            var request = URLRequest(url: url)
+            if phase != "state" { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], user),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        let prompt = app.sheets["Save Password?"].firstMatch
+        let notNow = prompt.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 4) {
+            notNow.tap()
+            if !prompt.waitForNonExistence(timeout: 2), notNow.isHittable {
+                notNow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(prompt.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+
+        XCTAssertFalse(movie.exists || episode.exists)
+        openSettings()
+        tap(importRows)
+        status("Upcoming Home Rows Imported")
+        close(settings)
+        tab("Home")
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(episode.exists)
+        XCTAssertFalse(app.staticTexts["Upcoming Releases"].exists, "The remote merge setting was not imported with visibility.")
+        tap(app.buttons["home.release-calendar"].firstMatch, towardsTop: true)
+        XCTAssertTrue(app.buttons["calendar.release.radarr:871:digital"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["calendar.release.sonarr:872"].exists)
+        close(calendar)
+
+        _ = try await fixture("inherited-layout")
+        openSettings()
+        tap(importRows)
+        status("Upcoming Home Rows Imported")
+        close(settings)
+        tab("Home")
+        XCTAssertTrue(episode.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(movie.exists, "The inherited Home layout takes precedence over its conflicting scalar flags.")
+        tap(episode)
+        let details = app.navigationBars["Fixture Upcoming Series"]
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        close(details)
+        XCTAssertTrue(episode.exists)
+
+        tap(app.buttons["home.options"].firstMatch, towardsTop: true)
+        tap(app.buttons["Edit Home"].firstMatch)
+        let moviesSwitch = app.switches["home.row.calendar:movies"].firstMatch
+        for _ in 0..<5 where !moviesSwitch.isHittable { app.swipeUp() }
+        XCTAssertEqual(moviesSwitch.value as? String, "0")
+        let toggle = moviesSwitch.switches.firstMatch
+        tap(toggle.exists ? toggle : moviesSwitch)
+        XCTAssertEqual(moviesSwitch.value as? String, "1")
+        tap(app.buttons["Done"].firstMatch, towardsTop: true)
+
+        openSettings()
+        tap(reviewRows)
+        status("Upcoming Home Rows Could Not Be Published")
+        let refused = try await fixture()
+        XCTAssertEqual(refused.attempts, 0)
+
+        _ = try await fixture("owned-layout")
+        tap(rowsMenu, towardsTop: true)
+        tap(reviewRows)
+        let review = app.navigationBars["Publish Upcoming Home Rows"]
+        XCTAssertTrue(review.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any)["calendar.publish.review.home-rows.movies"].firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["calendar.publish.review.home-rows.shows"].firstMatch.exists)
+        tap(review.buttons["Publish"].firstMatch)
+        status("Calendar Publish Needs Verification")
+        close(settings)
+        openSettings(revealTransfer: false)
+        tap(app.buttons["calendar.preferences.verify-publish"].firstMatch)
+        status("Upcoming Home Rows Published")
+
+        let verified = try await fixture()
+        XCTAssertEqual(verified.attempts, 1)
+        XCTAssertEqual(verified.accepted, 1)
+        XCTAssertTrue(verified.lostAcknowledgement)
+        XCTAssertTrue(verified.exactMobileValues && verified.exactResolvedValues)
+        XCTAssertTrue(verified.peerUnchanged && verified.unrelatedPreserved && verified.globalAndTVPreserved)
+        XCTAssertTrue(verified.readsAfterLoss.contains("/Moonfin/Settings/Resolved/mobile"))
+        XCTAssertEqual(verified.wrongViewer + verified.mediaRequests + verified.unexpectedWrites + verified.appWrites, 0)
+        close(settings)
+        tab("Home")
+        XCTAssertTrue(movie.waitForExistence(timeout: 8))
+        XCTAssertTrue(episode.exists)
+    }
+
+    @MainActor
     func testSignedIPhoneCalendarViewsMigrateOnlyByChoiceAndTransferForTheExactViewer() async throws {
         let env = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_CALENDAR_VIEWS_"

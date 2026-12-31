@@ -4,6 +4,72 @@ import XCTest
 
 final class ReleaseCalendarAppearanceTests: XCTestCase {
     #if os(iOS)
+    func testUpcomingHomeRowsFollowOwnedLayoutAndKeepSparseViewerPreferences() throws {
+        let radarr = "enableRadarrCalendar"
+        let sonarr = "enableSonarrCalendar"
+        let raw = try MoonbaseUpcomingHomeRows(json: [radarr: true])
+        let local = MoonbaseUpcomingHomeRows(movies: false, shows: false)
+        let independent = try local.patch(comparedWith: raw, owning: raw)
+        XCTAssertEqual(independent.wire as NSDictionary, [radarr: false] as NSDictionary)
+        XCTAssertNil(raw.visible(.shows))
+        XCTAssertThrowsError(try MoonbaseUpcomingHomeRows(json: [radarr: 1]))
+
+        let rows: [[String: Any]] = [
+            ["type": "genres", "enabled": true, "order": 2],
+            ["type": "radarr_calendar", "enabled": false, "order": 7],
+            ["type": "unknown_future_row", "enabled": false, "order": 8],
+            ["type": "sonarr_calendar", "enabled": true, "order": 13],
+        ]
+        let combined = try MoonbaseUpcomingHomeRows(json: [radarr: true, sonarr: false, "homeSections": rows])
+        XCTAssertEqual(combined.visible(.movies), false)
+        XCTAssertEqual(combined.visible(.shows), true)
+        let both = MoonbaseUpcomingHomeRows(movies: true, shows: true)
+        XCTAssertThrowsError(try both.patch(comparedWith: combined, owning: raw))
+        let owned = try both.patch(comparedWith: combined, owning: combined)
+        let published = try XCTUnwrap(owned.wire["homeSections"] as? [[String: Any]])
+        var expected = rows
+        expected[1]["enabled"] = true
+        XCTAssertEqual(published as NSArray, expected as NSArray)
+        XCTAssertEqual(owned.wire[radarr] as? Bool, true)
+        XCTAssertNil(owned.wire[sonarr])
+
+        let missing = try MoonbaseUpcomingHomeRows(json: ["homeSections": Array(rows.dropLast()), sonarr: true])
+        XCTAssertNil(missing.visible(.shows))
+        let missingPatch = try MoonbaseUpcomingHomeRows(movies: false, shows: true)
+            .patch(comparedWith: missing, owning: missing)
+        XCTAssertTrue(missingPatch.wire.isEmpty)
+        let duplicate = try MoonbaseUpcomingHomeRows(json: ["homeSections": rows + [rows[1]]])
+        XCTAssertThrowsError(try both.patch(comparedWith: duplicate, owning: duplicate))
+        var extended = rows
+        extended[0]["unrecognizedField"] = true
+        let unverifiable = try MoonbaseUpcomingHomeRows(json: ["homeSections": extended])
+        XCTAssertThrowsError(try both.patch(comparedWith: unverifiable, owning: unverifiable))
+
+        var layout = HomeLayout()
+        var merge = HomeReleaseCalendarOptions()
+        merge.merge = true
+        layout.setReleaseCalendar(merge, accountID: "viewer")
+        layout.setEnabled(true, row: HomeReleaseSection.shows.id, accountID: "peer")
+        raw.apply(to: &layout, accountID: "viewer")
+        missing.apply(to: &layout, accountID: "viewer")
+        XCTAssertFalse(layout.isEnabled(row: HomeReleaseSection.movies.id, accountID: "viewer"))
+        XCTAssertFalse(layout.isEnabled(row: HomeReleaseSection.shows.id, accountID: "viewer"))
+        XCTAssertTrue(layout.isEnabled(row: HomeReleaseSection.shows.id, accountID: "peer"))
+        XCTAssertTrue(layout.releaseCalendar(accountID: "viewer").merge)
+        XCTAssertFalse(layout.canMergeUpcomingReleases(accountID: "viewer"))
+
+        let track = MoonbaseCalendarFilterSync.Pending(patch: .init(upcomingHomeRows: owned),
+                                                       reviewedMobile: .init(upcomingHomeRows: combined),
+                                                       reviewedRevision: 30)
+        let recovered = try JSONDecoder().decode(MoonbaseCalendarFilterSync.Pending.self, from: JSONEncoder().encode(track))
+        let saved = try MoonbaseCalendarFilters(json: [radarr: true, sonarr: false, "homeSections": expected],
+                                                group: .homeRows)
+        XCTAssertEqual(recovered.patch.group, .homeRows)
+        XCTAssertEqual(recovered.verification(revision: 31, mobile: saved, effective: saved), .confirmed)
+    }
+    #endif
+
+    #if os(iOS)
     func testCalendarViewSettingsKeepLegacyLocalAndMonthGridOffTheWire() throws {
         let legacy = try XCTUnwrap(ReleaseCalendarViewPreferences.legacyValues([
             "calendarDisplay": "countdown", "calendarScope": "myShows",
