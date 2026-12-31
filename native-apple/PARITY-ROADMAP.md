@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**140 of 169 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**141 of 170 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 34 | 1 | 3 | 2 |
+| iPhone and shared playback | 35 | 0 | 3 | 2 |
 | iPhone and shared catalog | 43 | 1 | 3 | 1 |
 | iPhone and shared personal features | 7 | 0 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
-| iPad | 15 | 0 | 3 | 2 |
+| iPad | 15 | 1 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **140** | **2** | **19** | **8** |
+| **Total** | **141** | **2** | **19** | **8** |
 
-**Active work** covers iPhone caption emphasis and Jellyfin Library poster settings. The iPad Library alphabet rail is being audited.
+**Active work** covers iPhone Jellyfin Library poster settings and the iPad Library Alphabet rail. The next Jellyfin playback or offline workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -53,7 +53,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Selected tracks through Credits Next Up** | Eligible iPhone Jellyfin Direct Play episodes retain the exact external WebVTT caption and independent AAC across Play Next and the Credits countdown. |
 | Complete | **SubRip in Episodes and Credits Next Up** | Eligible iPhone Jellyfin Direct Play episodes retain the exact SubRip caption and independent AAC choice through the Episodes picker and Credits Next Up. Ambiguous SubRip choices use Off. |
 | Complete | **iPhone caption outlines and shadows** | Eligible app-rendered Jellyfin text on iPhone has configurable outline and shadow on primary and secondary cues, with independent Standard and HDR outline preferences. |
-| In progress | **Portable text caption emphasis** | Preserve authored bold, italic and underline for eligible iPhone Jellyfin SubRip and WebVTT cues. |
+| Complete | **Portable text caption emphasis** | Eligible iPhone Jellyfin Direct Play preserves authored bold, italic and underline on app-rendered SubRip and WebVTT cues. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Complete | **Next Up after automatic Credits** | Eligible iPhone Jellyfin Direct Play episodes show early Next Up after automatic Credits reaches a playable post-credits scene, when enabled. |
 | Complete | **Recap, Preview and Commercial markers** | Eligible iPhone Jellyfin Direct Play episodes offer independent Ask, Automatic and Off settings and respect the original EDL clock. |
@@ -210,6 +210,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Larger text in the iPad Guide** | The standalone Jellyfin Guide scales its rail, rows and time headers with Dynamic Type while retaining exact airings, filters and Details return. |
 | Complete | **Settings category navigation on iPad** | iPad Jellyfin Settings adapts its native category list or picker and preserves the category through width changes, leaf Details and Search Back. |
 | Complete | **Downloads navigation pane on iPad** | Wide iPad Jellyfin layouts keep storage, media filters and Active Downloads beside the saved list and retain the exact selection in compact width. |
+| In progress | **Library Alphabet rail on iPad** | Scrub the eligible Jellyfin Library Alphabet rail in wide or narrow iPad layouts with existing sort and accessibility behavior. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish remaining Settings and sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Needs verification | **Search keyboard Back** | Confirm hardware Escape reaches the active iPad Quick Look or Details layer, then verify one-layer Back with the same query and result. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
@@ -267,7 +268,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Exact HLS AAC, Primary Off, standalone SubRip and eligible embedded PGS carry on iPhone and Apple TV.
 - iPhone Jellyfin Direct Play supports selected WebVTT or SubRip and eligible AAC in Episode Details. WebVTT carries through covered episode changes. Both formats keep eligible AAC through the Episodes picker and early Credits Next Up.
 - Quality changes retain eligible primary PGS, primary SubRip and secondary text, with independent subtitle delays.
-- Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls. Eligible iPhone Jellyfin text adds configurable outlines and shadows.
+- Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls. Eligible iPhone Jellyfin text adds configurable outlines, shadows and portable inline emphasis.
 - iPhone hold-to-fast-forward temporarily plays at 2× and restores the selected speed on release.
 - Optional iPhone left-side brightness swipe with an indicator and scoped restoration logic. Physical brightness verification remains open.
 - iPhone Jellyfin supports Recap, Preview and Commercial skip settings on eligible Direct Play episodes and can show Next Up after automatic Credits. Deliberate chapter and picture seeks suppress Ask at the landing.
