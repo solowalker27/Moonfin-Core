@@ -136,6 +136,7 @@ struct ReleaseCalendarSettingsView: View {
                 #endif
                 if allowsSeerrRequests && kidsModePolicy.allows(.requests) {
                     Toggle("Show Seerr Request Button", isOn: preference(\.offersRequests))
+                        .accessibilityIdentifier("calendar.preferences.requests")
                 }
             }
         }

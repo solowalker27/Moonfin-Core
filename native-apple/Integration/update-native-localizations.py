@@ -475,6 +475,16 @@ NATIVE_TRANSLATIONS = {
         "it": "Alla fine del brano",
         "ja": "曲の終了時",
     },
+    "Release Playback Unavailable": {
+        "de": "Wiedergabe dieser Veröffentlichung nicht verfügbar",
+        "es": "No se puede reproducir este estreno",
+        "fr": "Lecture de cette sortie indisponible",
+    },
+    "Request Unavailable": {
+        "de": "Anfrage nicht verfügbar",
+        "es": "Solicitud no disponible",
+        "fr": "Demande indisponible",
+    },
     "Upcoming Home Rows Sync": {
         "de": "Startseitenzeilen für kommende Veröffentlichungen synchronisieren",
         "es": "Sincronizar las filas de próximos estrenos en Inicio",

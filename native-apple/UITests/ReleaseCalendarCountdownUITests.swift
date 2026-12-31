@@ -447,6 +447,175 @@ final class ReleaseCalendarCountdownUITests: XCTestCase {
     }
 
     @MainActor
+    func testFeaturedIPhoneCountdownPlaysReadyAndOpensOnlyAuthorizedSeerrRequests() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_COUNTDOWN_ACTIONS_"
+        guard UIDevice.current.userInterfaceIdiom == .phone,
+              let address = env[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let user = env[prefix + "USER"], let password = env[prefix + "PASSWORD"],
+              let key = env[prefix + "KEY"] else {
+            throw XCTSkip("Run with the signed exact featured Countdown actions fixture.")
+        }
+        struct Receipt: Decodable {
+            let held, heldReturned: Bool
+            let transport: [Transport]
+            let requests: [String]
+            let writes, unscoped: Int
+
+            struct Transport: Decodable {
+                let event, phase: String
+                let status: Int
+            }
+        }
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ target: XCUIElement, towardsTop: Bool = false) {
+            for attempt in 0..<8 where !target.isHittable {
+                if (attempt < 4) == towardsTop { app.swipeDown() }
+                else { app.swipeUp() }
+            }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+        }
+
+        func fixture(_ action: String = "state") async throws -> Receipt {
+            let url = origin.appending(path: "fixture/countdown-actions/" + action)
+            var request = URLRequest(url: url)
+            if action != "state" { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func waitForFixture(_ matches: (Receipt) -> Bool) async throws -> Receipt {
+            for _ in 0..<30 {
+                let current = try await fixture()
+                if matches(current) { return current }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTFail("The expected verified Countdown fixture event did not arrive.")
+            return try await fixture()
+        }
+
+        let calendar = app.navigationBars["Release Calendar"]
+        let timer = app.staticTexts["calendar.countdown.timer"].firstMatch
+        let play = app.buttons["calendar.countdown.play"].firstMatch
+        let request = app.buttons["calendar.countdown.request"].firstMatch
+        let refusal = app.staticTexts["calendar.countdown.request.unavailable"].firstMatch
+        let options = app.buttons["calendar.options"].firstMatch
+
+        func close(_ bar: XCUIElement) { tap(bar.buttons["BackButton"].firstMatch, towardsTop: true) }
+        func row(_ id: String) -> XCUIElement { app.buttons["calendar.release." + id].firstMatch }
+
+        func phase(_ name: String, release: String) async throws {
+            _ = try await fixture(name)
+            tap(options, towardsTop: true)
+            tap(app.buttons["Include Unmonitored"].firstMatch)
+            XCTAssertTrue(row(release).waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], user),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        let passwordPrompt = app.sheets["Save Password?"].firstMatch
+        let notNow = passwordPrompt.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 4) {
+            tap(notNow)
+            if !passwordPrompt.waitForNonExistence(timeout: 2), notNow.isHittable {
+                notNow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(passwordPrompt.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+        chooseCountdownInSettings(app)
+        selectCalendarTab("Home", in: app)
+        tap(app.buttons["home.release-calendar"].firstMatch, towardsTop: true)
+
+        XCTAssertTrue(row("radarr:1701:digital").waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(timer.exists)
+        XCTAssertFalse(play.exists || request.exists)
+
+        try await phase("ready", release: "radarr:841011:digital")
+        XCTAssertFalse(timer.exists)
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(request.exists)
+        tap(row("radarr:841011:digital"))
+        let ordinary = app.navigationBars["Ready Exact Film"]
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 8), app.debugDescription)
+        let before = try await fixture()
+        XCTAssertTrue(before.transport.isEmpty, "Ordinary featured Details did not autoplay.")
+        close(ordinary)
+        tap(play)
+        _ = try await waitForFixture { trace in
+            trace.transport.contains { $0.event == "asset" } && trace.transport.contains { $0.event == "start" }
+        }
+        let playerClose = app.revealPlayerCloseControl()
+        XCTAssertTrue(playerClose.waitForExistence(timeout: 8), app.debugDescription)
+        playerClose.tap()
+        _ = try await waitForFixture { $0.transport.contains { $0.event == "stop" } }
+        XCTAssertTrue(calendar.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(row("radarr:841011:digital").exists)
+
+        try await phase("stale-episode", release: "sonarr:1703")
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await fixture("hold")
+        tap(play)
+        _ = try await waitForFixture(\.held)
+        try await phase("seerr-film", release: "radarr:1704:digital")
+        _ = try await fixture("release")
+        _ = try await waitForFixture(\.heldReturned)
+        XCTAssertFalse(play.exists)
+        XCTAssertTrue(request.wait(for: \.isEnabled, toEqual: true, timeout: 8), app.debugDescription)
+        tap(request)
+        let film = app.navigationBars["Exact Seerr Countdown Film"]
+        XCTAssertTrue(film.waitForExistence(timeout: 8), app.debugDescription)
+        close(film)
+        XCTAssertTrue(row("radarr:1704:digital").exists)
+
+        try await phase("seerr-series", release: "sonarr:1705")
+        tap(request)
+        let series = app.navigationBars["Exact Seerr Countdown Series"]
+        XCTAssertTrue(series.waitForExistence(timeout: 8), app.debugDescription)
+        close(series)
+        XCTAssertTrue(row("sonarr:1705").exists)
+
+        try await phase("foreign", release: "sonarr:1706")
+        tap(request)
+        XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(calendar.exists && row("sonarr:1706").exists)
+
+        tap(options, towardsTop: true)
+        tap(app.buttons["Calendar Settings"].firstMatch)
+        let settings = app.navigationBars["Calendar Settings"]
+        let requestPreference = app.switches["calendar.preferences.requests"].firstMatch
+        for _ in 0..<5 where !requestPreference.isHittable { app.swipeUp() }
+        XCTAssertEqual(requestPreference.value as? String, "1")
+        let toggle = requestPreference.switches.firstMatch
+        tap(toggle.exists ? toggle : requestPreference)
+        XCTAssertEqual(requestPreference.value as? String, "0")
+        tap(settings.buttons["Done"].firstMatch, towardsTop: true)
+        try await phase("disabled", release: "sonarr:1707")
+        XCTAssertFalse(request.exists || play.exists)
+        let final = try await fixture()
+        XCTAssertEqual(final.transport.filter { $0.event != "asset" }.map(\.event), ["negotiate", "start", "stop"])
+        XCTAssertTrue(final.transport.allSatisfy { $0.phase == "ready" && (200..<300).contains($0.status) })
+        XCTAssertTrue(final.requests.contains("seerr-film:/movie/1704"))
+        XCTAssertTrue(final.requests.contains("seerr-series:/tv/2705"))
+        XCTAssertTrue(final.requests.contains("foreign:/auth/me"))
+        XCTAssertFalse(final.requests.contains("foreign:/tv/2706") || final.requests.contains("disabled:/tv/2707"))
+        XCTAssertEqual(final.writes + final.unscoped, 0)
+    }
+
+    @MainActor
     func testFeaturedIPhoneCountdownSchedulesAndRemovesOnlyTheCurrentReleaseReminder() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard UIDevice.current.userInterfaceIdiom == .phone,

@@ -172296,6 +172296,29 @@
         }
       }
     },
+    "Release Playback Unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wiedergabe dieser Veröffentlichung nicht verfügbar"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede reproducir este estreno"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lecture de cette sortie indisponible"
+          }
+        }
+      }
+    },
     "Release Year": {
       "extractionState": "manual",
       "localizations": {
@@ -179859,6 +179882,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "请求更多 4K 版本"
+          }
+        }
+      }
+    },
+    "Request Unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anfrage nicht verfügbar"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solicitud no disponible"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demande indisponible"
           }
         }
       }

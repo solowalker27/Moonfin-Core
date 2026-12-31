@@ -11,12 +11,45 @@ struct ReleaseCalendarView: View {
     @Environment(\.kidsModePolicy) private var agendaKidsMode
     #if os(iOS)
     @Environment(\.catalogDetailDestination) private var countdownSeriesDetails
+    @Environment(\.releaseCalendarPlayback) private var countdownPlayback
+    @State private var featuredActionRequest: FeaturedCountdownScope?
+    @State private var featuredActionFailure: FeaturedCountdownScope?
+    @State private var featuredRequestDestination: FeaturedCountdownRequestDestination?
     @State private var countdownSeriesRequest: CountdownSeriesScope?
     @State private var countdownSeriesFailure: CountdownSeriesScope?
     @State private var countdownSeriesDestination: (scope: CountdownSeriesScope, series: MediaItem)?
     @State private var countdownMovieRequest: CountdownMovieScope?
     @State private var countdownMovieFailure: CountdownMovieScope?
     @State private var countdownMovieDestination: CountdownMovieDestination?
+
+    private enum FeaturedCountdownIntent { case play, request }
+
+    private struct FeaturedCountdownScope: Equatable {
+        enum Target: Equatable {
+            case play(String)
+            case request(SeerrKind, Int, UUID?)
+
+            var intent: FeaturedCountdownIntent {
+                switch self {
+                case .play: .play
+                case .request: .request
+                }
+            }
+        }
+
+        let session: ServerSession
+        let profile: UUID
+        let query: Query
+        let entriesRevision: Int
+        let releaseID: String
+        let target: Target
+    }
+
+    private struct FeaturedCountdownRequestDestination {
+        let scope: FeaturedCountdownScope
+        let title: SeerrTitle
+        let viewer: SeerrIssueUser
+    }
 
     private struct CountdownMovieScope: Equatable {
         enum Target: Equatable {
@@ -408,6 +441,22 @@ struct ReleaseCalendarView: View {
         .task(id: countdownMovieRequest) { [scope = countdownMovieRequest] in
             if let scope { await openCountdownMovie(scope) }
         }
+        .task(id: featuredActionRequest) { [scope = featuredActionRequest] in
+            if let scope { await performFeaturedAction(scope) }
+        }
+        .navigationDestination(isPresented: Binding(get: { featuredRequestDestination != nil }, set: { presented in
+            if !presented { featuredRequestDestination = nil }
+        })) {
+            if let destination = featuredRequestDestination,
+               case .request(let kind, let tmdbID, _) = destination.scope.target,
+               featuredActionRelease(destination.scope) != nil {
+                SeerrTitleView(client: client.seerrClient, initial: destination.title, issueUser: destination.viewer,
+                               acceptsScopedDetail: { returned in
+                    featuredActionRelease(destination.scope) != nil &&
+                        matchesFeaturedRequest(returned, kind: kind, tmdbID: tmdbID)
+                })
+            }
+        }
         .navigationDestination(isPresented: Binding(get: { tabletRelease != nil }, set: { presented in
             if !presented { tabletRelease = nil }
         })) {
@@ -783,6 +832,7 @@ struct ReleaseCalendarView: View {
                 if countdown.target != nil, let reminder = inlineReminder(for: featured, placement: .countdown) {
                     inlineReminderButton(featured, scope: reminder.scope, isSet: reminder.isSet)
                 }
+                featuredCountdownActions(for: featured, counting: countdown.target != nil)
                 countdownSeriesAction(for: featured)
                 countdownMovieAction(for: featured)
                 #endif
@@ -803,6 +853,119 @@ struct ReleaseCalendarView: View {
     }
 
     #if os(iOS)
+    private func featuredActionScope(_ intent: FeaturedCountdownIntent, entry: ReleaseCalendarEntry,
+                                     counting: Bool) -> FeaturedCountdownScope? {
+        let session = client.server.session
+        guard UIDevice.current.userInterfaceIdiom == .phone, display == .countdown, session.kind == .jellyfin,
+              !session.token.isEmpty, agendaAccounts?.active == session,
+              let profile = agendaAccounts?.activeProfileRevision, agendaKidsMode.allows(.calendar),
+              !waitingForReleases, !waitingForProgress, error == nil else { return nil }
+        let policy = ReleaseCalendarActionPolicy(entry: entry)
+        let target: FeaturedCountdownScope.Target
+        switch intent {
+        case .play:
+            guard !counting, agendaKidsMode.allows(.play), countdownPlayback?.accountID == session.accountID,
+                  let id = policy.playableID, id == id.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+            target = .play(id)
+        case .request:
+            let account = client.seerrClient.accountScope
+            let state = SeerrAccountState.shared
+            guard availability.supportsSeerr, agendaKidsMode.allows(.requests), !state.blocks(account),
+                  let seerr = policy.seerrCandidate(hasLibraryItem: false, offersRequests: preferences.offersRequests),
+                  seerr.action == .request else { return nil }
+            target = .request(seerr.kind, seerr.tmdbID, state.authorizationID(for: account))
+        }
+        return .init(session: session, profile: profile, query: query, entriesRevision: entriesRevision,
+                     releaseID: entry.id, target: target)
+    }
+
+    private func featuredActionRelease(_ scope: FeaturedCountdownScope) -> ReleaseCalendarEntry? {
+        let countdown = ReleaseCalendarCountdown(entries: visibleEntries, now: .now, calendar: calendar)
+        guard let featured = countdown.featured,
+              featuredActionScope(scope.target.intent, entry: featured, counting: countdown.target != nil) == scope
+        else { return nil }
+        return featured
+    }
+
+    @ViewBuilder
+    private func featuredCountdownActions(for entry: ReleaseCalendarEntry, counting: Bool) -> some View {
+        if let scope = featuredActionScope(.play, entry: entry, counting: counting) {
+            Button("Play", systemImage: "play.fill") { beginFeaturedAction(scope) }
+                .disabled(featuredActionRequest != nil)
+                .accessibilityIdentifier("calendar.countdown.play")
+            if featuredActionFailure == scope {
+                Text("Release Playback Unavailable")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        if let scope = featuredActionScope(.request, entry: entry, counting: counting) {
+            Button("Request in Seerr", systemImage: "plus.circle") { beginFeaturedAction(scope) }
+                .disabled(featuredActionRequest != nil)
+                .accessibilityIdentifier("calendar.countdown.request")
+            if featuredActionFailure == scope {
+                Text("Request Unavailable")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("calendar.countdown.request.unavailable")
+            }
+        }
+    }
+
+    private func beginFeaturedAction(_ scope: FeaturedCountdownScope) {
+        guard featuredActionRequest == nil, featuredActionRelease(scope) != nil else { return }
+        featuredActionFailure = nil
+        featuredActionRequest = scope
+    }
+
+    private func performFeaturedAction(_ scope: FeaturedCountdownScope) async {
+        func current() -> Bool {
+            !Task.isCancelled && featuredActionRequest == scope && featuredActionRelease(scope) != nil
+        }
+
+        defer { if featuredActionRequest == scope { featuredActionRequest = nil } }
+        guard current() else { return }
+        do {
+            switch scope.target {
+            case .play(let id):
+                let item = try await client.server.item(id)
+                guard current(), let entry = featuredActionRelease(scope) else { return }
+                guard ReleaseCalendarActionPolicy(entry: entry).canPlay(item, kidsMode: agendaKidsMode) else {
+                    throw MediaServerError.invalidResponse
+                }
+                if entry.isEpisode {
+                    guard entry.itemID.map({ item.seriesID == $0 }) != false,
+                          entry.season.map({ item.parentIndexNumber == $0 }) != false,
+                          entry.episode.map({ item.indexNumber == $0 }) != false else {
+                        throw MediaServerError.invalidResponse
+                    }
+                } else if !matchesCountdownMovie(item, id: id, release: entry) {
+                    throw MediaServerError.invalidResponse
+                }
+                countdownPlayback?.play(item)
+            case .request(let kind, let tmdbID, _):
+                let seerr = client.seerrClient
+                guard let viewer = try await seerr.confirmedJellyfinSeerrUser(isCurrent: current), current(),
+                      SeerrRequestQuality.allCases.contains(where: { viewer.canRequest(kind, quality: $0) }) else {
+                    throw MediaServerError.invalidResponse
+                }
+                let detail = try await seerr.send(.detail(kind: kind, id: tmdbID), as: SeerrTitleDetails.self)
+                guard current() else { return }
+                guard matchesFeaturedRequest(detail.title, kind: kind, tmdbID: tmdbID) else {
+                    throw MediaServerError.invalidResponse
+                }
+                featuredRequestDestination = .init(scope: scope, title: detail.title, viewer: viewer)
+            }
+        } catch {
+            if current() { featuredActionFailure = scope }
+        }
+    }
+
+    private func matchesFeaturedRequest(_ title: SeerrTitle, kind: SeerrKind, tmdbID: Int) -> Bool {
+        guard title.kind == kind, title.tmdbID == tmdbID, title.isVisibleInSeerrDiscovery else { return false }
+        return kind == .tv || (title.canRequest && title.mediaInfo?.jellyfinMediaId?.isEmpty != false)
+    }
+
     private func countdownSeriesScope(for entry: ReleaseCalendarEntry) -> CountdownSeriesScope? {
         let session = client.server.session
         guard UIDevice.current.userInterfaceIdiom == .phone, display == .countdown, session.kind == .jellyfin,

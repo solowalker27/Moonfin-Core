@@ -1132,6 +1132,8 @@ Run `python3 native-apple/Integration/run-live-jellyfin-iphone-calendar-view-pre
 
 Run `python3 native-apple/Integration/run-iphone-calendar-countdown-reminders-fixture.py IPHONE_UDID --derived-data BUILD --result-bundle RESULT --receipt RECEIPT` for the signed featured Countdown reminder test. The loopback Jellyfin and Moonbase contract exercises the current counting Movie and Episode, authorized schedule and removal, readback after a lost response, and a held request whose featured release changes before the write. It also checks playable, unidentified and disabled states. Physical notification delivery is outside this fixture.
 
+Run `python3 native-apple/Integration/run-live-jellyfin-iphone-countdown-featured-actions.py IPHONE_UDID --derived-data BUILD --result-bundle RESULT --receipt RECEIPT` for the signed Countdown Play and Request check. The fixture uses stock Jellyfin with an authored playable asset and an explicit Radarr, Sonarr and Seerr contract. It verifies one deliberate exact playback and Stop, a held stale episode lookup, typed Seerr Movie and Series destinations, and Countdown return. Request never submits provider mutations.
+
 
 
 
