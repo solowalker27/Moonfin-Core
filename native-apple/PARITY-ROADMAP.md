@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**146 of 174 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**146 of 177 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 36 | 1 | 3 | 2 |
 | iPhone and shared catalog | 44 | 0 | 3 | 1 |
-| iPhone and shared personal features | 9 | 0 | 2 | 1 |
+| iPhone and shared personal features | 9 | 1 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
-| iPad | 16 | 0 | 3 | 2 |
+| iPad | 16 | 1 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **146** | **1** | **19** | **8** |
+| **Total** | **146** | **3** | **19** | **9** |
 
-**Active work** covers saved-Original secondary captions on iPhone. The next dedicated iPad layout and Jellyfin companion workflows are being audited.
+**Active work** covers saved-Original secondary captions and Moonbase Games browsing on iPhone, plus exact Series Recordings edits on iPad.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -142,6 +142,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Planned | **Reading and audiobook expansion** | Finish format and provider gaps, public catalog interoperability, and resumable companion synchronization. |
 | Complete | **Friends message notifications** | iPhone Friends Privacy controls notification consent and announces eligible incoming previews in the active inbox. |
 | Complete | **Foreground Friends announcements and playback mute** | Authorized new iPhone Friends messages appear while browsing, with default-on mute during eligible full-screen Jellyfin Movie playback. |
+| In progress | **Moonbase Games alphabet and search** | Browse each authorized iPhone system by title or filename word prefix and exact letter. |
 | Planned | **Games, achievements and privacy** | Expand supported cores, controller configuration and save conflict resolution, plus After Hours and remaining Friends privacy actions. |
 | Needs verification | **Accessibility and localization** | Cover physical VoiceOver and keyboard access, larger text, Reduce Motion, right-to-left layout, plurals, theme detail and Kids Mode or screensaver edge cases. |
 
@@ -215,7 +216,9 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Settings category navigation on iPad** | iPad Jellyfin Settings adapts its native category list or picker and preserves the category through width changes, leaf Details and Search Back. |
 | Complete | **Downloads navigation pane on iPad** | Wide iPad Jellyfin layouts keep storage, media filters and Active Downloads beside the saved list and retain the exact selection in compact width. |
 | Complete | **Library Alphabet rail on iPad** | Eligible iPad Jellyfin Libraries support wide and narrow Alphabet touch jumps, exact title return and native Jump to Letter with large text. |
-| Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish remaining Settings and sidebar adaptation, Quick Look, Search, Downloads and DVR. |
+| In progress | **Verified Series Recordings edits on iPad** | Keep the exact draft across rotation, confirm the Jellyfin rule before dismissal and refresh affected showings. |
+| Planned | **Dedicated layouts** | Finish remaining compact and regular Settings, sidebar, Quick Look, Search, Downloads and DVR coverage. |
+| Needs verification | **Windowed Apps resizing** | Verify a live iPad scene resize at fixed orientation and exact Quick Look return. Device Hub automation did not return UI state in the owned simulator. |
 | Needs verification | **Search keyboard Back** | Confirm hardware Escape reaches the active iPad Quick Look or Details layer, then verify one-layer Back with the same query and result. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
 | Needs verification | **Tablet playback on hardware** | Verify rotation, same-title close, native controls, Picture in Picture, AirPlay, protected transport, transfers and receiver behavior. |
