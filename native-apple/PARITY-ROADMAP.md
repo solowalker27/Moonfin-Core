@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**178 of 208 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**178 of 210 work packages complete. 32 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 46 | 0 | 3 | 2 |
+| iPhone and shared playback | 46 | 1 | 3 | 2 |
 | iPhone and shared catalog | 53 | 1 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
-| Apple TV | 46 | 0 | 3 | 1 |
+| Apple TV | 46 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **178** | **1** | **19** | **10** |
+| **Total** | **178** | **3** | **19** | **10** |
 
-**Active work** covers Mobile Home release-row visibility. The next Jellyfin playback and Apple TV Siri workflows are being audited.
+**Active work** covers iPhone Series and Season bulk downloads, Mobile Home release-row visibility, and Apple TV Home card controls.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -80,6 +80,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Saved Originals from Home activity shelves** | iPhone Jellyfin Home Continue Watching resumes an eligible exact saved Episode, and Next Up starts its exact local successor at zero. |
 | Complete | **Offline skip markers on iPhone** | Eligible exact Jellyfin Originals retain Ask and Automatic skip markers at original source times while disconnected. |
 | Complete | **Live TV On Now controls on iPhone** | Native iPhone controls show the exact tuned Jellyfin channel and current programme, follow scheduled rollover and clear stale information on retune. |
+| In progress | **Series and Season bulk downloads on iPhone** | Download all or only unwatched exact eligible episodes from Jellyfin Series or Season Details using the existing quality and queue. |
 | Planned | **Advanced downloads and DVR** | Finish remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
@@ -212,6 +213,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Books Favorites on Apple TV** | Siri browses the viewer’s exact authorized favorite Books, Audiobooks and Comics and restores the selected format through Details Back. |
 | Complete | **Apple TV Guide last-channel focus** | Fresh Apple TV Jellyfin Guide entry focuses the last authorized, visible tuned channel for the current viewer without retuning. |
 | Complete | **Books Authors on Apple TV** | Siri browses exact authorized per-title author credits in a Jellyfin Books library and restores author, title and toolbar focus after returning. |
+| In progress | **Apple TV Home card visibility** | Independently control Jellyfin Home descriptions, watch progress and Favorite Shows unwatched counts for the current viewer. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Complete | **Apple TV album Lyrics continuity** | The native Lyrics panel keeps the exact eligible Jellyfin album open through a natural track change and displays the successor’s own lyrics. |
