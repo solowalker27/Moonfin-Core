@@ -14,6 +14,33 @@ struct ReleaseCalendarView: View {
     @State private var countdownSeriesRequest: CountdownSeriesScope?
     @State private var countdownSeriesFailure: CountdownSeriesScope?
     @State private var countdownSeriesDestination: (scope: CountdownSeriesScope, series: MediaItem)?
+    @State private var countdownMovieRequest: CountdownMovieScope?
+    @State private var countdownMovieFailure: CountdownMovieScope?
+    @State private var countdownMovieDestination: CountdownMovieDestination?
+
+    private struct CountdownMovieScope: Equatable {
+        enum Target: Equatable {
+            case local(String)
+            case seerr(tmdbID: Int, authorizationID: UUID?)
+        }
+
+        let session: ServerSession
+        let profile: UUID
+        let query: Query
+        let entriesRevision: Int
+        let releaseID: String
+        let target: Target
+    }
+
+    private struct CountdownMovieDestination {
+        enum Route {
+            case local(MediaItem)
+            case seerr(SeerrTitle, SeerrIssueUser)
+        }
+
+        let scope: CountdownMovieScope
+        let route: Route
+    }
 
     private struct CountdownSeriesScope: Equatable {
         let session: ServerSession
@@ -277,6 +304,25 @@ struct ReleaseCalendarView: View {
         }
         .task(id: countdownSeriesRequest) { [scope = countdownSeriesRequest] in
             if let scope { await openCountdownSeries(scope) }
+        }
+        .navigationDestination(isPresented: Binding(get: { countdownMovieDestination != nil }, set: { presented in
+            if !presented { countdownMovieDestination = nil }
+        })) {
+            if let destination = countdownMovieDestination, authorizesCountdownMovie(destination.scope) {
+                switch destination.route {
+                case .local(let movie):
+                    if agendaKidsMode.allows(movie) { countdownSeriesDetails?(movie) }
+                case .seerr(let title, let viewer):
+                    SeerrTitleView(client: client.seerrClient, initial: title, issueUser: viewer,
+                                   acceptsScopedDetail: { returned in
+                        authorizesCountdownMovie(destination.scope) &&
+                            matchesUnlinkedCountdownMovie(returned, tmdbID: title.tmdbID)
+                    })
+                }
+            }
+        }
+        .task(id: countdownMovieRequest) { [scope = countdownMovieRequest] in
+            if let scope { await openCountdownMovie(scope) }
         }
         .navigationDestination(isPresented: Binding(get: { tabletRelease != nil }, set: { presented in
             if !presented { tabletRelease = nil }
@@ -650,6 +696,7 @@ struct ReleaseCalendarView: View {
                 countdownLink(featured, slot: .featured, now: now)
                 #if os(iOS)
                 countdownSeriesAction(for: featured)
+                countdownMovieAction(for: featured)
                 #endif
             }
             if !countdown.thisWeek.isEmpty {
@@ -718,6 +765,115 @@ struct ReleaseCalendarView: View {
         } catch {
             if currentRelease() != nil { countdownSeriesFailure = scope }
         }
+    }
+
+    private func countdownMovieScope(for entry: ReleaseCalendarEntry) -> CountdownMovieScope? {
+        let session = client.server.session
+        guard UIDevice.current.userInterfaceIdiom == .phone, display == .countdown, session.kind == .jellyfin,
+              agendaAccounts?.active == session, let profile = agendaAccounts?.activeProfileRevision,
+              agendaKidsMode.allows(.calendar), !waitingForReleases, !waitingForProgress, error == nil,
+              !entry.isEpisode else { return nil }
+
+        let target: CountdownMovieScope.Target
+        if let id = entry.itemID {
+            guard countdownSeriesDetails != nil, !id.isEmpty, id == id.trimmingCharacters(in: .whitespacesAndNewlines)
+            else { return nil }
+            target = .local(id)
+        } else {
+            let account = client.seerrClient.accountScope
+            let state = SeerrAccountState.shared
+            guard availability.supportsSeerr, agendaKidsMode.allows(.requests), !state.blocks(account),
+                  entry.playableID == nil, let tmdbID = entry.tmdbID, tmdbID > 0
+            else { return nil }
+            target = .seerr(tmdbID: tmdbID, authorizationID: state.authorizationID(for: account))
+        }
+        return .init(session: session, profile: profile, query: query, entriesRevision: entriesRevision,
+                     releaseID: entry.id, target: target)
+    }
+
+    private func authorizesCountdownMovie(_ scope: CountdownMovieScope) -> Bool {
+        guard agendaAccounts?.active == scope.session, agendaAccounts?.activeProfileRevision == scope.profile,
+              agendaKidsMode.allows(.calendar) else { return false }
+        if case .seerr(_, let authorizationID) = scope.target {
+            let account = client.seerrClient.accountScope
+            let state = SeerrAccountState.shared
+            return availability.supportsSeerr && agendaKidsMode.allows(.requests) && !state.blocks(account) &&
+                state.authorizationID(for: account) == authorizationID
+        }
+        return true
+    }
+
+    @ViewBuilder
+    private func countdownMovieAction(for entry: ReleaseCalendarEntry) -> some View {
+        if let scope = countdownMovieScope(for: entry) {
+            Button("Movie Details", systemImage: "info.circle") {
+                countdownMovieFailure = nil
+                countdownMovieRequest = scope
+            }
+            .disabled(countdownMovieRequest != nil)
+            .accessibilityIdentifier("calendar.countdown.movie-details")
+
+            if countdownMovieFailure == scope {
+                Text("Movie Details Unavailable")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("calendar.countdown.movie.unavailable")
+            }
+        }
+    }
+
+    private func openCountdownMovie(_ scope: CountdownMovieScope) async {
+        func currentRelease() -> ReleaseCalendarEntry? {
+            guard !Task.isCancelled, countdownMovieRequest == scope, countdownMovieDestination == nil,
+                  authorizesCountdownMovie(scope),
+                  let featured = ReleaseCalendarCountdown(entries: visibleEntries, now: .now, calendar: calendar).featured,
+                  countdownMovieScope(for: featured) == scope else { return nil }
+            return featured
+        }
+
+        defer { if countdownMovieRequest == scope { countdownMovieRequest = nil } }
+        guard currentRelease() != nil else { return }
+        do {
+            switch scope.target {
+            case .local(let id):
+                let movie = try await client.server.item(id)
+                guard let featured = currentRelease() else { return }
+                guard matchesCountdownMovie(movie, id: id, release: featured), agendaKidsMode.allows(movie)
+                else { throw MediaServerError.invalidResponse }
+                countdownMovieDestination = .init(scope: scope, route: .local(movie))
+            case .seerr(let tmdbID, _):
+                let seerr = client.seerrClient
+                guard let viewer = try await seerr.confirmedJellyfinSeerrUser(isCurrent: { currentRelease() != nil }),
+                      currentRelease() != nil else { throw MediaServerError.invalidResponse }
+                let detail = try await seerr.send(.detail(kind: .movie, id: tmdbID), as: SeerrTitleDetails.self)
+                guard currentRelease() != nil else { return }
+                guard matchesUnlinkedCountdownMovie(detail.title, tmdbID: tmdbID)
+                else { throw MediaServerError.invalidResponse }
+                countdownMovieDestination = .init(scope: scope, route: .seerr(detail.title, viewer))
+            }
+        } catch {
+            if currentRelease() != nil { countdownMovieFailure = scope }
+        }
+    }
+
+    private func matchesCountdownMovie(_ movie: MediaItem, id: String, release: ReleaseCalendarEntry) -> Bool {
+        guard movie.type == "Movie", ReleaseCalendarActionPolicy(entry: release).matchesLibraryItem(movie, id: id)
+        else { return false }
+        let identifiers = movie.providerIDs ?? [:]
+        if let tmdbID = release.tmdbID {
+            let tmdb = identifiers.filter { $0.key.caseInsensitiveCompare("Tmdb") == .orderedSame }.values
+            if !tmdb.isEmpty && (tmdb.count != 1 || tmdb.first.flatMap { Int($0) } != tmdbID) { return false }
+        }
+        if let imdbID = release.imdbID, !imdbID.isEmpty {
+            let imdb = identifiers.filter { $0.key.caseInsensitiveCompare("Imdb") == .orderedSame }.values
+            if !imdb.isEmpty && (imdb.count != 1 || imdb.first?.caseInsensitiveCompare(imdbID) != .orderedSame) { return false }
+        }
+        return true
+    }
+
+    private func matchesUnlinkedCountdownMovie(_ title: SeerrTitle, tmdbID: Int) -> Bool {
+        title.kind == .movie && title.tmdbID == tmdbID && title.isVisibleInSeerrDiscovery &&
+            title.mediaInfo?.jellyfinMediaId?.isEmpty != false
     }
     #endif
 

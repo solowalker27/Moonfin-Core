@@ -2,6 +2,138 @@ import XCTest
 
 #if os(iOS)
 final class ReleaseCalendarCountdownUITests: XCTestCase {
+    @MainActor
+    func testCountdownFeaturedMovieOpensExactAuthorizedLocalOrUnlinkedSeerrDetails() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_COUNTDOWN_MOVIE_"
+        guard UIDevice.current.userInterfaceIdiom == .phone,
+              let address = env[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let username = env[prefix + "USER"], let password = env[prefix + "PASSWORD"],
+              let key = env[prefix + "KEY"], let stockData = env[prefix + "STOCK"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the signed stock Jellyfin Countdown Movie fixture.")
+        }
+        struct Stock: Decodable {
+            struct IDs: Decodable { let movie: Int }
+            let movie, series, missing: String
+            let tmdb: IDs
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable { let phase, id: String; let status: Int }
+            let localReads: [Read]
+            let seerrReads: [String]
+            let windows: [String: [String]]
+            let writes, transport, unscopedReads: Int
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: stockData)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO",
+                               "-calendarDisplay", "countdown", "-calendarScope", "everything",
+                               "-calendarSpoilerSafe", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ element: XCUIElement) {
+            for _ in 0..<6 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+            element.tap()
+        }
+        func back(_ bar: XCUIElement) { tap(bar.buttons.firstMatch) }
+        func release(_ id: Int) -> XCUIElement { app.buttons["calendar.release.radarr:\(id):digital"].firstMatch }
+        func receipt(_ phase: String = "state") async throws -> Receipt {
+            let url = origin.appending(path: "fixture/countdown-movie/" + phase)
+            var request = URLRequest(url: url)
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if phase != "state" { request.httpMethod = "POST" }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        let notNow = app.sheets["Save Password?"].firstMatch.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 3) { tap(notNow) }
+        tap(libraries)
+        let calendar = app.buttons["Release Calendar"].firstMatch
+        XCTAssertTrue(calendar.waitForExistence(timeout: 12), app.debugDescription)
+        tap(calendar)
+
+        let countdown = app.navigationBars["Release Calendar"].firstMatch
+        let action = app.buttons["calendar.countdown.movie-details"].firstMatch
+        let refusal = app.staticTexts["calendar.countdown.movie.unavailable"].firstMatch
+        let localDetails = app.navigationBars["Details"].firstMatch
+        XCTAssertTrue(release(stock.tmdb.movie).waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(action.waitForExistence(timeout: 8))
+        let first = try await receipt()
+        XCTAssertFalse(first.seerrReads.contains { $0.contains(":/movie/") })
+        XCTAssertTrue(first.localReads.isEmpty)
+        tap(action)
+        XCTAssertTrue(localDetails.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Exact details for Harbor Lantern."].waitForExistence(timeout: 8), app.debugDescription)
+        back(localDetails)
+        XCTAssertTrue(release(stock.tmdb.movie).waitForExistence(timeout: 8))
+        XCTAssertTrue(action.exists)
+
+        tap(release(stock.tmdb.movie))
+        let ordinaryRelease = app.navigationBars["Local Calendar Premiere"].firstMatch
+        XCTAssertTrue(ordinaryRelease.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Authored Radarr release synopsis"].exists)
+        back(ordinaryRelease)
+        XCTAssertTrue(action.waitForExistence(timeout: 8))
+
+        func changeFeed(_ phase: String, id: Int) async throws {
+            _ = try await receipt(phase)
+            tap(app.buttons["calendar.options"].firstMatch)
+            tap(app.buttons["Include Unmonitored"].firstMatch)
+            XCTAssertTrue(release(id).waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertTrue(action.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        for (phase, id, item, status) in [("wrong-kind", 841021, stock.series, 200),
+                                          ("denied", 841022, stock.missing, 404),
+                                          ("conflict", 841023, stock.movie, 200)] {
+            try await changeFeed(phase, id: id)
+            tap(action)
+            XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(countdown.exists && release(id).exists)
+            XCTAssertFalse(localDetails.exists)
+            let trace = try await receipt()
+            XCTAssertEqual(trace.localReads.filter { $0.phase == phase }.map(\.id), [item])
+            XCTAssertEqual(trace.localReads.filter { $0.phase == phase }.map(\.status), [status])
+            XCTAssertFalse(trace.seerrReads.contains { $0.hasPrefix(phase + ":/movie/") },
+                           "A declared local title must never fall through to Seerr.")
+        }
+
+        try await changeFeed("seerr", id: 841024)
+        tap(action)
+        let external = app.navigationBars["Authorized Remote Calendar Film"].firstMatch
+        XCTAssertTrue(external.waitForExistence(timeout: 10), app.debugDescription)
+        back(external)
+        XCTAssertTrue(release(841024).waitForExistence(timeout: 8))
+        XCTAssertTrue(action.exists)
+        XCTAssertFalse(refusal.exists)
+
+        try await changeFeed("other-viewer", id: 841025)
+        tap(action)
+        XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(countdown.exists && release(841025).exists)
+        let final = try await receipt()
+        XCTAssertTrue(final.seerrReads.contains("seerr:/movie/841024"))
+        XCTAssertTrue(final.seerrReads.contains("other-viewer:/auth/me"))
+        XCTAssertFalse(final.seerrReads.contains("other-viewer:/movie/841025"))
+        XCTAssertEqual(final.windows, first.windows)
+        XCTAssertEqual(final.unscopedReads, 0)
+        XCTAssertEqual(final.writes, 0)
+        XCTAssertEqual(final.transport, 0)
+    }
+
     // Pinned mobile Countdown offers Go to Series from the featured Episode separately from its release Details.
     @MainActor
     func testCountdownFeaturedEpisodeOpensOnlyTheExactAuthorizedSeries() async throws {

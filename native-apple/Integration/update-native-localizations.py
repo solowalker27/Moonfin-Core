@@ -15,6 +15,7 @@ LITERALS = re.compile(
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
 TRANSLATION_KEYS = {
+    "Movie Details": "calendarMovieDetails",
     "Details Sections": "detailSections",
     "Directors and Writers": "detailSectionCrew",
     "Treat Book Folders as Series": "bookFoldersAsSeries",
@@ -102,6 +103,13 @@ WRONG_CONTEXT_TRANSLATIONS = {
     },
 }
 NATIVE_TRANSLATIONS = {
+    "Movie Details Unavailable": {
+        "de": "Filmdetails nicht verfügbar",
+        "es": "Detalles de la película no disponibles",
+        "fr": "Détails du film indisponibles",
+        "it": "Dettagli del film non disponibili",
+        "ja": "映画の詳細を表示できません",
+    },
     "Verify Watchlist": {
         "de": "Merkliste prüfen",
         "es": "Comprobar lista de seguimiento",

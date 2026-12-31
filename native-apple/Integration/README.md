@@ -1435,6 +1435,11 @@ Run `python3 native-apple/Integration/run-emby-quality-fixture.py` and set `TEST
 
 The live Jellyfin runner also tests moving to HLS while paused in an EDL mute and returning to Automatic while playing. It checks that each provider session stops before its replacement starts, the transcoder is released, and the edit still applies at the original source position.
 
+## iPhone Countdown Movie Details
+
+Use `run-live-jellyfin-iphone-calendar-countdown-movie.py SIMULATOR_ID --derived-data BUILD --result-bundle RESULT --receipt RECEIPT` for the signed iPhone Countdown Movie Details action. Stock Jellyfin supplies exact authorized Movie and Series types and current viewer reads. The explicit Radarr and Seerr contract verifies direct local and unlinked Seerr Details, same-release Back, wrong type, conflicting provider ID, stock denial and Seerr viewer mismatch. It observes no playback or provider mutations.
+
+
 ## Achievement recap
 
 Run `python3 native-apple/Integration/run-achievement-recap-fixture.py` and pass its printed URL as `TEST_RUNNER_MOONFIN_ACHIEVEMENT_RECAP_FIXTURE_URL` to `MoonfinNativeUITests/AchievementRecapUITests`. The signed iPhone test checks the authorized month, week and year reads, their statistics and top lists, and ignores a late Week response after the Year result.

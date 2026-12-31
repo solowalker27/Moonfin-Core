@@ -550,6 +550,7 @@ struct SeerrTitleView: View {
     var issueUser: SeerrIssueUser? = nil
     var sharedWatchlist: SeerrWatchlistState? = nil
     var requestAccountIsCurrent: (@MainActor @Sendable () -> Bool)? = nil
+    var acceptsScopedDetail: ((SeerrTitle) -> Bool)? = nil
 
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var localWatchlist = SeerrWatchlistState()
@@ -757,7 +758,7 @@ struct SeerrTitleView: View {
         do {
             let data = try await client.send(.detail(kind: kind, id: initial.tmdbID), as: SeerrTitleDetails.self)
             try Task.checkCancellation()
-            guard revision == requestRevision else { return }
+            guard revision == requestRevision, acceptsScopedDetail?(data.title) != false else { return }
             detail = data
             if let itemID = data.title.mediaInfo?.jellyfinMediaId, !itemID.isEmpty {
                 availableItem = try? await client.server.item(itemID)
