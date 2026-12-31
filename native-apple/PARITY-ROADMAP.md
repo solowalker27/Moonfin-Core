@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**148 of 178 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**149 of 179 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 37 | 1 | 3 | 2 |
+| iPhone and shared playback | 38 | 0 | 3 | 2 |
 | iPhone and shared catalog | 44 | 0 | 3 | 1 |
 | iPhone and shared personal features | 9 | 1 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
-| iPad | 17 | 0 | 3 | 3 |
+| iPad | 17 | 1 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **148** | **2** | **19** | **9** |
+| **Total** | **149** | **2** | **19** | **9** |
 
-**Active work** covers iPhone Moonbase Games browsing and private music playlist Repeat. The next simulator-verifiable iPad or Apple TV workflow is being audited.
+**Active work** covers iPhone Moonbase Games browsing and iPad Movie Library Folder View. The next Jellyfin playback or DVR function is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -59,7 +59,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Next Up after automatic Credits** | Eligible iPhone Jellyfin Direct Play episodes show early Next Up after automatic Credits reaches a playable post-credits scene, when enabled. |
 | Complete | **Recap, Preview and Commercial markers** | Eligible iPhone Jellyfin Direct Play episodes offer independent Ask, Automatic and Off settings and respect the original EDL clock. |
 | Complete | **Deliberate seeks and Ask markers** | Eligible iPhone Jellyfin chapter and picture seeks keep Ask prompts quiet at the landing, preserve automatic skips and restore Ask on genuine re-entry. |
-| In progress | **Private music playlist Repeat on iPhone** | Preserve exact duplicate occurrences and Repeat One, All and Off through eligible Jellyfin Direct Play and minimized playback. |
+| Complete | **Private music playlist Repeat on iPhone** | Eligible Jellyfin Direct Play preserves exact duplicate occurrences and Repeat One, All and Off through iPhone full-screen and minimized playback. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Complete | **Original downloads from Movie Details** | iPhone Jellyfin resumes a matching playable saved MP4 Original without a server playback session when no edit applies, with one-shot Play from Server. |
 | Complete | **Original downloads from Episode Details** | iPhone Jellyfin can start the exact saved Original and retain the authorized Series queue, including an unsaved next episode. |
@@ -218,6 +218,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Downloads navigation pane on iPad** | Wide iPad Jellyfin layouts keep storage, media filters and Active Downloads beside the saved list and retain the exact selection in compact width. |
 | Complete | **Library Alphabet rail on iPad** | Eligible iPad Jellyfin Libraries support wide and narrow Alphabet touch jumps, exact title return and native Jump to Letter with large text. |
 | Complete | **Verified Series Recordings edits on iPad** | iPad retains the exact draft across rotation, confirms the Jellyfin rule before dismissal and refreshes affected showings. |
+| In progress | **Movie Library Folder View on iPad** | Browse exact authorized Movie folders and direct children, with per-library flat or folder preferences and native Details Back. |
 | Planned | **Dedicated layouts** | Finish remaining compact and regular Settings, sidebar, Quick Look, Search, Downloads and DVR coverage. |
 | Needs verification | **Windowed Apps resizing** | Verify a live iPad scene resize at fixed orientation and exact Quick Look return. Device Hub automation did not return UI state in the owned simulator. |
 | Needs verification | **Search keyboard Back** | Confirm hardware Escape reaches the active iPad Quick Look or Details layer, then verify one-layer Back with the same query and result. |
@@ -316,7 +317,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Expanded and inline iPhone artwork, Play/Pause, Next and Stop, with exact profile retirement.
 - Apple TV Menu returns from an album to browsing and Now Playing reopens the same session.
 - iPhone and Apple TV offer Previous, Next and Repeat on eligible Jellyfin Direct Play albums. Apple TV also supports chapters and eligible Opus-to-AAC HLS transport.
-- Private music-only playlists retain playback and duplicate occurrences on both platforms, with Repeat on eligible Apple TV Direct Play playlists.
+- Private music-only playlists retain playback and duplicate occurrences on both platforms, with Repeat on eligible Direct Play playlists.
 - iPhone context Play and Apple TV row Play start from the exact private playlist occurrence and reject stale ordering.
 - iPhone and Apple TV private music playlist Shuffle keeps every occurrence and the same native queue while browsing.
 - Artist Play and Shuffle on iPhone and Apple TV keep the exact credited queue while browsing.
