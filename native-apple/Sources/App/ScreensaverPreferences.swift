@@ -38,6 +38,7 @@ struct ScreensaverPreferences: DynamicProperty {
 struct ScreensaverSettingsView: View {
     let preview: () -> Void
     var server: MediaServer? = nil
+    let viewerIsCurrent: () -> Bool
     private var preferences = ScreensaverPreferences()
 
     var body: some View {
@@ -82,7 +83,7 @@ struct ScreensaverSettingsView: View {
                     }
                     if let server {
                         NavigationLink {
-                            ScreensaverArtworkFilters(server: server)
+                            ScreensaverArtworkFilters(server: server, viewerIsCurrent: viewerIsCurrent)
                         } label: {
                             Label("Artwork Filters", systemImage: "line.3.horizontal.decrease")
                         }
@@ -156,6 +157,7 @@ private struct TVSleepDelayOptions: View {
 
 private struct ScreensaverArtworkFilters: View {
     let server: MediaServer
+    let viewerIsCurrent: () -> Bool
     @AppStorage(ScreensaverArtworkRules.storageKey) private var stored = Data()
     @State private var libraries: [MediaItem]?
     @State private var collections: [MediaItem]?
@@ -178,8 +180,7 @@ private struct ScreensaverArtworkFilters: View {
                     .accessibilityIdentifier("screensaver.maximumAge")
                 }
                 Toggle("Require Content Rating", isOn: setting(\.requireRating))
-                TextField("Excluded Genres", text: setting(\.excludedGenres), prompt: Text("Separate genres with commas"))
-                    .accessibilityIdentifier("screensaver.excludedGenres")
+                excludedGenresChoice
             }
             if let libraries { sources(libraries, title: "Libraries") }
             if let collections { sources(collections, title: "Collections") }
@@ -194,6 +195,29 @@ private struct ScreensaverArtworkFilters: View {
             libraries = (loadedLibraries ?? []).filter { ["movies", "tvshows", nil, ""].contains($0.collectionType) }
             collections = loadedCollections ?? []
         }
+    }
+
+    @ViewBuilder private var excludedGenresChoice: some View {
+        #if os(tvOS)
+        if server.session.kind == .jellyfin {
+            NavigationLink {
+                TVScreensaverExcludedGenres(server: server, viewerIsCurrent: viewerIsCurrent)
+            } label: {
+                Label("Excluded Genres", systemImage: "line.3.horizontal.decrease")
+            }
+            .accessibilityIdentifier("screensaver.excludedGenres")
+            .disabled(!viewerIsCurrent())
+        } else {
+            customGenreNames
+        }
+        #else
+        customGenreNames
+        #endif
+    }
+
+    private var customGenreNames: some View {
+        TextField("Excluded Genres", text: setting(\.excludedGenres), prompt: Text("Separate genres with commas"))
+            .accessibilityIdentifier("screensaver.excludedGenres")
     }
 
     @ViewBuilder private func sources(_ items: [MediaItem], title: String) -> some View {
@@ -228,3 +252,99 @@ private struct ScreensaverArtworkFilters: View {
         age == .any ? Text("Any") : Text("\(age.rawValue)+")
     }
 }
+
+#if os(tvOS)
+private struct TVScreensaverExcludedGenres: View {
+    let server: MediaServer
+    let viewerIsCurrent: () -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    @AppStorage(ScreensaverArtworkRules.storageKey) private var stored = Data()
+    @State private var options: [GenreCategory]?
+    @State private var draft: Set<String> = []
+    @State private var failed = false
+    @State private var loadID = UUID()
+
+    var body: some View {
+        Form {
+            if !viewerIsCurrent() || failed {
+                ContentUnavailableView {
+                    Label("Genres Unavailable", systemImage: "wifi.exclamationmark")
+                } actions: {
+                    if viewerIsCurrent() {
+                        Button("Try Again") {
+                            failed = false
+                            loadID = UUID()
+                        }
+                    }
+                }
+                .accessibilityIdentifier("screensaver.genre.error")
+            } else if let options {
+                if options.isEmpty {
+                    ContentUnavailableView("No Genres", systemImage: "square.grid.2x2")
+                } else {
+                    Section {
+                        ForEach(options) { genre in
+                            let key = ScreensaverArtworkRules.genreKey(genre.name)
+                            let selected = draft.contains(key)
+                            Button {
+                                guard viewerIsCurrent() else { return }
+                                if selected { draft.remove(key) }
+                                else { draft.insert(key) }
+                            } label: {
+                                Label {
+                                    Text(genre.name)
+                                } icon: {
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .accessibilityLabel(genre.name)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .accessibilityIdentifier("screensaver.genre.\(genre.id)")
+                        }
+                    }
+                    Button("Apply") { apply(options) }
+                        .accessibilityIdentifier("screensaver.genre.apply")
+                }
+            } else {
+                ProgressView("Loading Genres")
+            }
+        }
+        .navigationTitle("Excluded Genres")
+        .task(id: loadID) { await loadOptions() }
+    }
+
+    private var account: String { server.session.accountID }
+
+    private func loadOptions() async {
+        guard viewerIsCurrent(), server.session.kind == .jellyfin,
+              !server.session.userID.isEmpty, !server.session.token.isEmpty else { return }
+        do {
+            let genres = try await GenreBrowser(server: server).genres(parentID: nil, scope: .moviesAndShows)
+            guard !Task.isCancelled, viewerIsCurrent() else { return }
+            let sorted = genres.sorted {
+                $0.name.compare($1.name, options: [.caseInsensitive, .diacriticInsensitive, .numeric], locale: locale)
+                    == .orderedAscending
+            }
+            var seen = Set<String>()
+            options = sorted.filter {
+                let name = $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !name.isEmpty && seen.insert(ScreensaverArtworkRules.genreKey(name)).inserted
+            }
+            let rules = ScreensaverArtworkRules.read(for: account, in: stored)
+            draft = Set(rules.excludedGenreNames.map(ScreensaverArtworkRules.genreKey))
+        } catch {
+            if !Task.isCancelled, viewerIsCurrent() { failed = true }
+        }
+    }
+
+    private func apply(_ options: [GenreCategory]) {
+        guard viewerIsCurrent() else { return }
+        var rules = ScreensaverArtworkRules.read(for: account, in: stored)
+        rules.updateExcludedGenres(available: options.map(\.name), selected: draft)
+        stored = ScreensaverArtworkRules.save(rules, for: account, in: stored)
+        dismiss()
+    }
+}
+#endif

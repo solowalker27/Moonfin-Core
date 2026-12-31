@@ -17,6 +17,7 @@ struct ScreensaverArtworkRules: Codable, Equatable, Sendable {
     var parents: Set<String> = []
     var requireRating = false
     var excludedGenres = ""
+    private var literalExcludedGenres: [String] = []
     var maximumAge: ScreensaverMaximumAge = .any
 
     init(parents: Set<String> = [], requireRating: Bool = false,
@@ -32,6 +33,7 @@ struct ScreensaverArtworkRules: Codable, Equatable, Sendable {
         parents = try values.decode(Set<String>.self, forKey: .parents)
         requireRating = try values.decode(Bool.self, forKey: .requireRating)
         excludedGenres = try values.decode(String.self, forKey: .excludedGenres)
+        literalExcludedGenres = try values.decodeIfPresent([String].self, forKey: .literalExcludedGenres) ?? []
         maximumAge = try values.decodeIfPresent(ScreensaverMaximumAge.self, forKey: .maximumAge) ?? .any
     }
 
@@ -45,8 +47,21 @@ struct ScreensaverArtworkRules: Codable, Equatable, Sendable {
         return (try? JSONEncoder().encode(values)) ?? data
     }
 
+    var excludedGenreNames: [String] {
+        excludedGenres.split(separator: ",").map(String.init) + literalExcludedGenres
+    }
+
+    mutating func updateExcludedGenres(available: [String], selected: Set<String>) {
+        let availableKeys = Set(available.map(Self.genreKey))
+        let omitted = excludedGenreNames.filter { !availableKeys.contains(Self.genreKey($0)) }
+        let chosen = available.filter { selected.contains(Self.genreKey($0)) }
+        let names = omitted + chosen
+        excludedGenres = names.filter { !$0.contains(",") }.joined(separator: ",")
+        literalExcludedGenres = names.filter { $0.contains(",") }
+    }
+
     func slides(from items: [MediaItem], scope: ScreensaverArtwork) -> [MediaItem] {
-        let excluded = Set(excludedGenres.split(separator: ",").map { Self.genreKey(String($0)) })
+        let excluded = Set(excludedGenreNames.map(Self.genreKey))
         var seen = Set<String>()
         return items.filter { item in
             guard scope.includes(item), item.taggedBackdrop != nil,
@@ -61,7 +76,7 @@ struct ScreensaverArtworkRules: Codable, Equatable, Sendable {
         return slides(from: items, scope: scope)
     }
 
-    private static func genreKey(_ value: String) -> String {
+    static func genreKey(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
     }

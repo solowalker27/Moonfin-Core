@@ -171,7 +171,184 @@ final class ScreensaverUITests: XCTestCase {
         XCTAssertTrue(off.isSelected || offRow.isSelected, app.debugDescription)
     }
 
-    private func openTVScreensaverSettings(in app: XCUIApplication) {
+    // Flutter screensaver_settings_screen.dart presents the viewer's actual genres as a multi-select.
+    @MainActor
+    func testStockJellyfinSiriScreensaverGenreChoicesFilterExactPreviewArtwork() async throws {
+        struct Stock: Decodable {
+            struct Film: Decodable {
+                let id: String
+                let tag: String
+            }
+            let genres: [String: String]
+            let excluded: Film
+            let survivor: Film
+            let legacy: Film
+            let peer: Film
+        }
+        struct Receipt: Decodable {
+            struct Genres: Decodable {
+                let authorized: Bool
+                let status: Int
+                let stockNames: [String]
+                let visibleNames: [String]
+            }
+            struct Artwork: Decodable {
+                let item: String
+                let tag: String?
+                let authorized: Bool
+                let status: Int
+            }
+            let genres: [Genres]
+            let watchedArtwork: [Artwork]
+            let writes: [String]
+            let transport: [String]
+        }
+
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_SCREENSAVER_GENRES_"
+        guard let raw = environment[prefix + "URL"], let address = URL(string: raw), address.host() == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let fixture = environment[prefix + "STOCK"] else {
+            throw XCTSkip("Run the stock Apple TV Jellyfin screensaver genre fixture.")
+        }
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        func receipt(_ mode: String? = nil) async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: mode.map { "fixture/" + $0 } ?? "fixture/state"))
+            if mode != nil { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func observe(_ message: String, until ready: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var state = try await receipt()
+            while !ready(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+                state = try await receipt()
+            }
+            XCTAssertTrue(ready(state), message)
+            return state
+        }
+
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let remote = XCUIRemote.shared
+        let screensaver = app.navigationBars["Screensaver"].firstMatch
+        let artworkFilters = app.navigationBars["Artwork Filters"].firstMatch
+        let picker = app.navigationBars["Excluded Genres"].firstMatch
+        let preview = element("screensaver.preview", in: app)
+        let artwork = element("screensaver.artworkFilters", in: app)
+        let exclusions = element("screensaver.excludedGenres", in: app)
+        let apply = element("screensaver.genre.apply", in: app)
+        let unavailable = element("screensaver.genre.error", in: app)
+        let dismissPreview = element("screensaver.dismiss", in: app)
+        let excludedGenre = "Sharp, Dread"
+        let allowedGenre = "Sharp"
+        let legacyGenre = "Archive Noir"
+        let peerGenre = "Private Glade"
+        let excludedChoice = element("screensaver.genre." + (try XCTUnwrap(stock.genres[excludedGenre])), in: app)
+        let allowedChoice = element("screensaver.genre." + (try XCTUnwrap(stock.genres[allowedGenre])), in: app)
+
+        func row(_ item: XCUIElement) -> XCUIElement { app.cells.containing(.any, identifier: item.identifier).firstMatch }
+        func focused(_ item: XCUIElement) -> Bool { hasFocus(item, or: row(item)) || hasFocus(item) }
+        func focus(_ item: XCUIElement, _ direction: XCUIRemote.Button, moves: Int = 12) {
+            for _ in 0..<moves where !focused(item) { remote.press(direction) }
+            XCTAssertTrue(focused(item), app.debugDescription)
+        }
+        func waitUntilFocused(_ item: XCUIElement) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !focused(item), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(120)) }
+            XCTAssertTrue(focused(item), app.debugDescription)
+        }
+        func openPicker() async throws {
+            try await waitUntilFocused(exclusions)
+            remote.press(.select)
+            XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func verifyChoices() {
+            XCTAssertTrue(excludedChoice.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(excludedChoice.label, excludedGenre)
+            XCTAssertTrue(allowedChoice.exists, app.debugDescription)
+            XCTAssertEqual(allowedChoice.label, allowedGenre)
+            XCTAssertFalse(app.buttons[legacyGenre].firstMatch.exists || app.buttons[peerGenre].firstMatch.exists)
+        }
+
+        openTVScreensaverSettings(in: app, maximumSettingsRows: 34)
+        XCTAssertTrue(screensaver.waitForExistence(timeout: 8), app.debugDescription)
+        focus(artwork, .down)
+        remote.press(.select)
+        XCTAssertTrue(artworkFilters.waitForExistence(timeout: 8), app.debugDescription)
+        focus(exclusions, .down)
+        try await openPicker()
+        verifyChoices()
+        XCTAssertFalse(excludedChoice.isSelected)
+        focus(excludedChoice, .down)
+        remote.press(.select)
+        XCTAssertTrue(excludedChoice.isSelected)
+        remote.press(.menu)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 8) && artworkFilters.exists, app.debugDescription)
+
+        _ = try await receipt("deny")
+        try await openPicker()
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(excludedChoice.exists)
+        XCTAssertFalse(apply.exists)
+        let refused = try await observe("The unavailable stock directory belongs to the exact signed-in viewer.") {
+            $0.genres.contains { $0.authorized && $0.status == 403 }
+        }
+        XCTAssertTrue(refused.writes.isEmpty && refused.transport.isEmpty)
+        remote.press(.menu)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 8) && artworkFilters.exists, app.debugDescription)
+
+        _ = try await receipt("partial")
+        try await openPicker()
+        verifyChoices()
+        XCTAssertFalse(excludedChoice.isSelected, "The previous Menu must discard the uncommitted draft.")
+        focus(excludedChoice, .down)
+        remote.press(.select)
+        XCTAssertTrue(excludedChoice.isSelected)
+        focus(apply, .down)
+        remote.press(.select)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 8) && artworkFilters.exists, app.debugDescription)
+        try await openPicker()
+        verifyChoices()
+        XCTAssertTrue(excludedChoice.isSelected)
+        XCTAssertFalse(allowedChoice.isSelected)
+        let listed = try await observe("The visible choices came from authorized stock Movie and Series genres.") {
+            $0.genres.contains {
+                $0.authorized && $0.status == 200 && Set($0.stockNames) == [excludedGenre, allowedGenre, legacyGenre]
+                    && Set($0.visibleNames) == [excludedGenre, allowedGenre]
+            }
+        }
+        XCTAssertTrue(listed.writes.isEmpty && listed.transport.isEmpty)
+        remote.press(.menu)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 8) && artworkFilters.exists, app.debugDescription)
+        try await waitUntilFocused(exclusions)
+        remote.press(.menu)
+        XCTAssertTrue(artworkFilters.waitForNonExistence(timeout: 8) && screensaver.exists, app.debugDescription)
+
+        focus(preview, .up)
+        _ = try await receipt("watch-art")
+        remote.press(.select)
+        XCTAssertTrue(dismissPreview.waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await observe("Preview must display the actual tagged surviving Jellyfin stock artwork.") {
+            $0.watchedArtwork.contains { $0.item == stock.survivor.id && $0.tag == stock.survivor.tag && $0.authorized && $0.status == 200 }
+        }
+        remote.press(.menu)
+        XCTAssertTrue(dismissPreview.waitForNonExistence(timeout: 8) && screensaver.exists, app.debugDescription)
+        let final = try await receipt()
+        XCTAssertTrue(final.watchedArtwork.allSatisfy {
+            $0.item == stock.survivor.id && $0.tag == stock.survivor.tag && $0.authorized && $0.status == 200
+        })
+        let excludedIDs = [stock.excluded.id, stock.legacy.id, stock.peer.id]
+        XCTAssertFalse(final.watchedArtwork.contains { excludedIDs.contains($0.item) })
+        XCTAssertTrue(final.writes.isEmpty && final.transport.isEmpty)
+        print("Apple TV screensaver verified the exact comma-bearing exclusion and its eligible similar genre, pure Menu, authorized refusal, legacy preservation and real stock Preview artwork.")
+    }
+
+    private func openTVScreensaverSettings(in app: XCUIApplication, maximumSettingsRows: Int = 15) {
         let remote = XCUIRemote.shared
         let home = element("Home", in: app)
         let settings = element("Settings", in: app)
@@ -184,7 +361,7 @@ final class ScreensaverUITests: XCTestCase {
         if !settingsContent.waitForExistence(timeout: 2) { remote.press(.select) }
         let screensaver = element("settings.screensaver", in: app)
         let screensaverRow = app.cells.containing(.button, identifier: "settings.screensaver").firstMatch
-        for _ in 0..<15 {
+        for _ in 0..<maximumSettingsRows {
             if hasFocus(screensaver, or: screensaverRow) { break }
             remote.press(.down)
         }

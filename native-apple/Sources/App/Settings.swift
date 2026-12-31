@@ -1355,7 +1355,11 @@ struct MoonfinSettingsView: View {
 
     @ViewBuilder private var screensaverSettings: some View {
         if let previewScreensaver {
-            ScreensaverSettingsView(preview: previewScreensaver, server: accounts.active.map(MediaServer.init(session:)))
+            let viewer = accounts.active
+            let revision = accounts.activeProfileRevision
+            ScreensaverSettingsView(preview: previewScreensaver, server: viewer.map(MediaServer.init(session:))) {
+                accounts.active == viewer && accounts.activeProfileRevision == revision
+            }
         }
     }
 

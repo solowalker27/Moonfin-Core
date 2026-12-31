@@ -2218,6 +2218,75 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         XCTAssertEqual(accounts.active, viewer)
     }
 
+    func testLiteralGenreChoicesPreserveLegacyTextAndExcludeOnlyTheExactLabel() {
+        let legacy = Data(#"{"family":{"parents":["movies"],"requireRating":true,"excludedGenres":"Archive Noir,Mystery","maximumAge":"12"},"peer":{"parents":["peer-movies"],"requireRating":false,"excludedGenres":"Drama"}}"#.utf8)
+        let options = ["Sharp", "Sharp, Dread", "Mystery"]
+        var rules = ScreensaverArtworkRules.read(for: "family", in: legacy)
+        XCTAssertEqual(rules.excludedGenreNames, ["Archive Noir", "Mystery"])
+        let draft = Set(["Mystery", "Sharp, Dread"].map(ScreensaverArtworkRules.genreKey))
+        rules.updateExcludedGenres(available: options, selected: draft)
+        XCTAssertEqual(rules.excludedGenres, "Archive Noir,Mystery")
+        XCTAssertEqual(Set(rules.excludedGenreNames), ["Archive Noir", "Mystery", "Sharp, Dread"])
+        XCTAssertEqual(rules.parents, ["movies"])
+        XCTAssertEqual(rules.maximumAge, .age12)
+        XCTAssertTrue(rules.requireRating)
+
+        let storage = ScreensaverArtworkRules.save(rules, for: "family", in: legacy)
+        let restored = ScreensaverArtworkRules.read(for: "family", in: storage)
+        XCTAssertEqual(restored, rules)
+        XCTAssertEqual(ScreensaverArtworkRules.read(for: "peer", in: storage),
+                       ScreensaverArtworkRules.read(for: "peer", in: legacy))
+        func item(_ id: String, genres: [String]) -> MediaItem {
+            var item = MediaItem(id: id, name: id, type: "Movie")
+            item.officialRating = "PG"
+            item.backdropImageTags = ["fixture-backdrop"]
+            item.genres = genres
+            return item
+        }
+        let items = [item("part", genres: ["Sharp"]), item("second-part", genres: ["Dread"]),
+                     item("exact", genres: ["SHARP, Dread"]), item("legacy", genres: ["Archive Noir"]),
+                     item("ordinary", genres: ["Mystery"])]
+        XCTAssertEqual(restored.slides(from: items, scope: .movies).map(\.id), ["part", "second-part"])
+
+        rules = restored
+        rules.excludedGenres = "Mystery, Drama"
+        XCTAssertEqual(Set(rules.excludedGenreNames.map(ScreensaverArtworkRules.genreKey)),
+                       ["mystery", "drama", "sharp, dread"])
+        rules.updateExcludedGenres(available: ["Sharp"], selected: [])
+        XCTAssertTrue(rules.excludedGenreNames.contains("Sharp, Dread"))
+        rules.updateExcludedGenres(available: options, selected: ["mystery"])
+        XCTAssertFalse(rules.excludedGenreNames.contains("Sharp, Dread"))
+        XCTAssertTrue(rules.excludedGenreNames.map(ScreensaverArtworkRules.genreKey).contains("drama"))
+    }
+
+    func testSeedStockJellyfinScreensaverGenreViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_SCREENSAVER_GENRES_"
+        guard let raw = environment[prefix + "URL"], let address = URL(string: raw), address.host() == "127.0.0.1",
+              let username = environment[prefix + "USERNAME"], let password = environment[prefix + "PASSWORD"],
+              let fixture = environment[prefix + "STOCK"] else {
+            throw XCTSkip("Seed only the disposable Jellyfin screensaver genre fixture.")
+        }
+        struct Stock: Decodable { let viewer: String }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: username,
+                                                  password: password, deviceID: "moonfin-stock-tv-screensaver-genres")
+        XCTAssertEqual(viewer.userID, stock.viewer)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(false, forKey: "screensaver.enabled")
+        defaults.set(ScreensaverBackdrop.library.rawValue, forKey: "screensaver.backdrop")
+        defaults.set(ScreensaverComponent.none.rawValue, forKey: "screensaver.component")
+        defaults.set(ScreensaverArtwork.moviesAndShows.rawValue, forKey: "screensaver.artwork")
+        defaults.set(ScreensaverArtworkRules.save(.init(excludedGenres: "Archive Noir"), for: viewer.accountID, in: Data()),
+                     forKey: ScreensaverArtworkRules.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+    }
+
     func testSeedStockJellyfinHomeAyaViewer() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let value = environment["MOONFIN_TV_HOME_AYA_URL"], let address = URL(string: value),
