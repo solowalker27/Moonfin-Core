@@ -870,6 +870,9 @@ struct NativePlayerView: View {
                 if activeSubtitleDelayTrack == .secondary { activeSubtitleDelayTrack = nil }
             }
             #if os(iOS)
+            .onChange(of: session.manualMarkerSeekID) { _, seek in
+                if seek != nil, session.automaticCreditsLandedItem == nil { earlyCreditsPlayerItem = nil }
+            }
             .onChange(of: session.automaticCreditsLandedItem.map(ObjectIdentifier.init)) { _, landing in
                 guard canPresentCreditsNextUp, let item = session.creditsNextUpPlayerItem,
                       landing == ObjectIdentifier(item) else { return }
@@ -2067,7 +2070,7 @@ struct NativePlayerView: View {
         HStack {
             Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
                 revealPlayerActions()
-                Task { await session.seekRelative(by: playbackSkips.offset(for: .backward)) }
+                Task { await session.seekRelative(by: playbackSkips.offset(for: .backward), fencesMarkerPrompts: true) }
             }
             Button(isPaused ? "Play" : "Pause", systemImage: isPaused ? "play.fill" : "pause.fill") {
                 revealPlayerActions()
@@ -2076,7 +2079,7 @@ struct NativePlayerView: View {
             .accessibilityIdentifier(actionID)
             Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
                 revealPlayerActions()
-                Task { await session.seekRelative(by: playbackSkips.offset(for: .forward)) }
+                Task { await session.seekRelative(by: playbackSkips.offset(for: .forward), fencesMarkerPrompts: true) }
             }
         }
         .labelStyle(.iconOnly)
@@ -2467,7 +2470,7 @@ struct NativePlayerView: View {
         revealPlayerActions()
         switch session.navigation.videoPreviousStep(at: session.navigationPosition, hasPrevious: steps.previous != nil) {
         case .seek(let position):
-            Task { await session.seekFromNavigation(to: position) }
+            Task { await session.seekFromNavigation(to: position, fencesMarkerPrompts: true) }
         case .previousOccurrence:
             steps.previous?(session.jellyfinEpisodeStepIntent(), session.permitsDownloadedOriginalAtEpisodeSwitch) {
                 await session.retireJellyfinPlaybackForEpisodeStep(usesDownloadedOriginal: steps.usesDownloadedOriginal)
@@ -2480,7 +2483,7 @@ struct NativePlayerView: View {
         revealPlayerActions()
         switch target {
         case .seek(let position):
-            Task { await session.seekFromNavigation(to: position) }
+            Task { await session.seekFromNavigation(to: position, fencesMarkerPrompts: true) }
         case .nextOccurrence:
             steps.next?(session.jellyfinEpisodeStepIntent(), session.permitsDownloadedOriginalAtEpisodeSwitch) {
                 await session.retireJellyfinPlaybackForEpisodeStep(usesDownloadedOriginal: steps.usesDownloadedOriginal)
@@ -3169,7 +3172,7 @@ struct NativePlayerView: View {
             isSeekingFromPicture = true
             Task {
                 if session.player.currentItem === item {
-                    await session.seekRelative(by: offset, reportsActivity: false)
+                    await session.seekRelative(by: offset, reportsActivity: false, fencesMarkerPrompts: true)
                 }
                 isSeekingFromPicture = false
                 updateNativeTransportStatus(session.player.timeControlStatus)
@@ -3287,7 +3290,7 @@ struct NativePlayerView: View {
         case .seekBack, .seekForward:
             guard !session.request.isLive || session.liveTVTimeShift != nil else { return .ignored }
             let direction: PlaybackSkipDirection = action == .seekBack ? .backward : .forward
-            Task { await session.seekRelative(by: playbackSkips.offset(for: direction)) }
+            Task { await session.seekRelative(by: playbackSkips.offset(for: direction), fencesMarkerPrompts: true) }
         case .volumeUp, .volumeDown:
             session.changePlaybackVolume(by: action == .volumeUp ? 0.05 : -0.05)
         case .mute: session.togglePlaybackMute()
@@ -3447,6 +3450,7 @@ struct NativePlayerView: View {
     private var creditsNextUpPlayerItem: AVPlayerItem? {
         guard canPresentCreditsNextUp, let item = session.creditsNextUpPlayerItem else { return nil }
         #if os(iOS)
+        if session.isMarkerSeekFenced, session.automaticCreditsLandedItem == nil { return nil }
         let marker = session.marker
         #else
         let marker = tvJellyfinMarker

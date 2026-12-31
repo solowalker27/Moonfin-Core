@@ -137,7 +137,7 @@ struct PlaybackNavigationView: View {
                         }
                         ForEach(Array(session.navigation.chapters.enumerated()), id: \.element.id) { index, chapter in
                             Button {
-                                jump(to: chapter.start)
+                                jump(to: chapter.start, fencesMarkerPrompts: true)
                             } label: {
                                 LabeledContent {
                                     Text(Duration.seconds(chapter.start), format: .time(pattern: .hourMinuteSecond))
@@ -192,7 +192,7 @@ struct PlaybackNavigationView: View {
         Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
             if seeksBackwardOnSelect {
                 let offset = playbackSkips.offset(for: .backward)
-                seekAndDismiss { await session.seekRelative(by: offset) }
+                seekAndDismiss { await session.seekRelative(by: offset, fencesMarkerPrompts: true) }
             } else {
                 previewEarlier()
             }
@@ -361,8 +361,8 @@ struct PlaybackNavigationView: View {
         }
     }
 
-    private func jump(to position: Double) {
-        seekAndDismiss { await session.seekFromNavigation(to: position) }
+    private func jump(to position: Double, fencesMarkerPrompts: Bool = false) {
+        seekAndDismiss { await session.seekFromNavigation(to: position, fencesMarkerPrompts: fencesMarkerPrompts) }
     }
 
     private func seekAndDismiss(_ seek: @escaping @MainActor () async -> Void) {

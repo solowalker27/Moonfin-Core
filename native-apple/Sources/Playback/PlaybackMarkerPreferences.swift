@@ -103,9 +103,13 @@ struct PlaybackMarkerState {
 
     private var consumed = Set<PlaybackServer.Segment>()
     private var previousPosition: Double?
+    private var silentSeekMarker: PlaybackServer.Segment?
 
-    mutating func decision(at position: Double, in segments: [PlaybackServer.Segment],
-                           preferences: PlaybackMarkerPreferences, allowsAdditionalKinds: Bool = false) -> Decision {
+    mutating func clearSeekPromptFence() { silentSeekMarker = nil }
+
+    mutating func decision(at position: Double, in segments: [PlaybackServer.Segment], preferences: PlaybackMarkerPreferences,
+                           allowsAdditionalKinds: Bool = false, fencesPrompt: Bool = false) -> Decision {
+        if let silentSeekMarker, !silentSeekMarker.range.contains(position) { clearSeekPromptFence() }
         if let previousPosition, position < previousPosition {
             consumed = consumed.filter { position > $0.range.lowerBound }
         }
@@ -116,7 +120,10 @@ struct PlaybackMarkerState {
         let action = preferences[kind]
         guard let minimum = action.minimumDuration,
               segment.endTicks - segment.startTicks >= Int64(minimum * 10_000_000) else { return .none }
-        if action == .prompt { return .prompt(segment) }
+        if action == .prompt {
+            if fencesPrompt { silentSeekMarker = segment }
+            return silentSeekMarker == segment ? .none : .prompt(segment)
+        }
         consumed.insert(segment)
         return .automatic(segment)
     }

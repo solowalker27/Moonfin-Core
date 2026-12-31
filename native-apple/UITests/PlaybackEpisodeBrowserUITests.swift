@@ -202,6 +202,185 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let transport: [Event]
     }
 
+    // Flutter's viewer seek fence suppresses Ask for the landed marker occurrence.
+    @MainActor
+    func testStockJellyfinManualSeeksFenceAskMarkersButKeepAutomaticCredits() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let address = try fixture("MOONFIN_IPHONE_SEEK_MARKERS_URL")
+        let password = try XCTUnwrap(environment["MOONFIN_IPHONE_SEEK_MARKERS_PASSWORD"])
+        let stock = try JSONDecoder().decode(StockCreditsFixture.self,
+            from: await stockCreditsResponse("intro-episode", at: address))
+        let successorTitle = try XCTUnwrap(stock.nextTitle)
+        let credits = try XCTUnwrap(stock.typedMarkers?.first { $0.type == "Outro" })
+        XCTAssertEqual(stock.edlStart, 60_000_000)
+        XCTAssertEqual(stock.markerEditEnd, 180_000_000)
+        XCTAssertEqual(stock.introStart, 120_000_000)
+        XCTAssertEqual(stock.introEnd, 340_000_000)
+        XCTAssertEqual(credits.item, stock.episode)
+        XCTAssertEqual(credits.start, 410_000_000)
+        XCTAssertEqual(credits.end, 500_000_000)
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES",
+                               "-applyEDL", "YES", "-maximumBitrate", "0", "-playback.skipForwardSeconds", "10",
+                               "-siloMediaSegmentActions", "intro:askToSkip,outro:skip",
+                               "-autoplayNextEpisode", "NO", "-replace_skip_outro_with_next_up", "NO",
+                               "-playback.nextUpDisplay", "extended", "-playback.nextUpTimeout", "0"]
+        app.launch()
+        defer { app.terminate() }
+        authenticate(in: app, at: address, provider: "Jellyfin", username: "viewer", password: password)
+        let passwordSheet = app.sheets["Save Password?"]
+        let decline = passwordSheet.buttons["Not Now"]
+        if passwordSheet.exists, decline.isHittable {
+            decline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+
+        let searchTab = app.tabBars.buttons["Search"].firstMatch
+        tap(searchTab.exists ? searchTab : app.buttons["Search"].firstMatch)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("Anchor House")
+        tap(app.buttons["catalog.item.\(stock.series)"].firstMatch)
+        let play = app.buttons["detail.play-container"].firstMatch
+        reveal(play, in: app)
+        tap(play)
+
+        let opened = try await stockCreditsReceipt(at: address) { events in
+            events.contains { $0.kind == "start" && $0.item == stock.episode }
+                && events.contains { $0.kind == "segments" && $0.item == stock.episode && $0.status == 200 }
+        }
+        let start = try XCTUnwrap(opened.first { $0.kind == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.ticks, stock.edlStart)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.status, 204)
+        XCTAssertTrue(opened.contains { $0.kind == "edl" && $0.source == stock.source && $0.status == 200 })
+        XCTAssertTrue(opened.contains { $0.kind == "media" && $0.source == stock.source && $0.status == 206 })
+
+        let intro = app.buttons["Skip Intro"].firstMatch
+        let outro = app.buttons["Skip Credits"].firstMatch
+        let next = app.buttons["playback.next-up.play"].firstMatch
+        let transport = app.buttons.matching(NSPredicate(format: "identifier == %@", "Play/Pause")).firstMatch
+        let timeline = app.buttons["playback.timeline.open"].firstMatch
+        let nativeForward = app.buttons.matching(NSPredicate(format: "identifier == %@", "Skip Forward")).firstMatch
+        let pictureRight = app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.58))
+
+        func receipt() async throws -> [StockCreditsReceipt.Event] {
+            try await stockCreditsReceipt(at: address) { !$0.isEmpty }
+        }
+        func setPaused(_ paused: Bool) async throws {
+            let count = try await receipt().count
+            if !transport.isHittable {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.41)).tap()
+            }
+            XCTAssertTrue(transport.waitForExistence(timeout: 4), app.debugDescription)
+            let frame = transport.frame
+            XCTAssertFalse(frame.isEmpty)
+            XCTAssertTrue(app.frame.contains(frame.origin))
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+            _ = try await stockCreditsReceipt(at: address) { events in
+                events.dropFirst(count).contains {
+                    $0.kind == "progress" && $0.session == session && $0.source == stock.source
+                        && $0.paused == paused && $0.status == 204
+                }
+            }
+        }
+        func verifyPosition(_ expected: Int64, since count: Int) async throws {
+            let events = try await stockCreditsReceipt(at: address) { events in
+                events.dropFirst(count).contains { event in
+                    event.kind == "progress" && event.session == session && event.item == stock.episode
+                        && event.source == stock.source && event.paused == true
+                        && event.ticks.map { abs($0 - expected) <= 500_000 } == true
+                }
+            }
+            XCTAssertFalse(events.contains { $0.item == stock.next && ($0.kind == "start" || $0.kind == "media") })
+        }
+        func chapter(_ index: Int, title: String) {
+            if !timeline.waitForExistence(timeout: 3) { _ = app.revealPlayerCloseControl() }
+            tap(timeline)
+            let chapter = app.buttons["playback.timeline.chapter.\(index)"].firstMatch
+            reveal(chapter, in: app)
+            XCTAssertTrue(chapter.label.contains(title), chapter.debugDescription)
+            tap(chapter)
+            XCTAssertTrue(chapter.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        func verifyNoAsk() {
+            XCTAssertFalse(intro.waitForExistence(timeout: 1.6), "The deliberate landing must stay clear after the seek fence.")
+            XCTAssertFalse(next.exists, "A deliberate seek must not start an unrelated Next Up offer.")
+        }
+
+        try await setPaused(true)
+        var count = try await receipt().count
+        chapter(1, title: "Intro")
+        try await verifyPosition(stock.introStart, since: count)
+        verifyNoAsk()
+
+        count = try await receipt().count
+        chapter(0, title: "Cold Open")
+        try await verifyPosition(stock.edlStart, since: count)
+
+        count = try await receipt().count
+        if nativeForward.exists {
+            XCTAssertFalse(nativeForward.frame.insetBy(dx: -16, dy: -16).contains(pictureRight.screenPoint))
+        }
+        pictureRight.doubleTap()
+        let feedback = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        feedback.name = "iPhone seek marker picture double tap"
+        feedback.lifetime = .keepAlways
+        add(feedback)
+        try await verifyPosition(try XCTUnwrap(stock.markerEditEnd), since: count)
+        verifyNoAsk()
+        try await setPaused(false)
+        XCTAssertFalse(intro.waitForExistence(timeout: 2), "Continuing within the same sought Intro must not re-offer Ask.")
+        try await setPaused(true)
+
+        count = try await receipt().count
+        chapter(0, title: "Cold Open")
+        try await verifyPosition(stock.edlStart, since: count)
+        try await setPaused(false)
+        XCTAssertTrue(intro.waitForExistence(timeout: 10), "Natural entry after leaving the marker offers Ask again.")
+        try await setPaused(true)
+
+        count = try await receipt().count
+        chapter(3, title: "Credits")
+        try await verifyPosition(credits.end, since: count)
+        XCTAssertFalse(outro.exists, "Automatic Credits still runs when chapter navigation lands in the marker.")
+        let watched = try await stockCreditsReceipt(at: address) { events in
+            events.contains {
+                $0.kind == "watched" && $0.item == stock.episode && $0.status.map { (200..<300).contains($0) } == true
+            }
+        }
+        let mutations = watched.filter { $0.kind == "watched" }
+        XCTAssertEqual(mutations.map(\.item), [stock.episode])
+        XCTAssertEqual(mutations.compactMap(\.viewer), [try XCTUnwrap(stock.watchedViewer)])
+        XCTAssertEqual(mutations.compactMap(\.verb), ["POST"])
+        let readback = try await stockCreditsReadback(at: address)
+        XCTAssertEqual(readback, StockCreditsReadback(current: true, successor: false, otherViewerCurrent: false))
+        XCTAssertFalse(next.exists)
+
+        try await setPaused(false)
+        XCTAssertTrue(next.waitForExistence(timeout: 23), app.debugDescription)
+        XCTAssertTrue(next.label.contains(successorTitle))
+        // The preview can first appear one second before natural EOF.
+        try await Task.sleep(for: .milliseconds(1200))
+        tap(app.revealPlayerCloseControl())
+        let stopped = try await stockCreditsReceipt(at: address) {
+            $0.contains { $0.kind == "stop" && $0.session == session && $0.status == 204 }
+        }
+        let stops = stopped.filter { $0.kind == "stop" }
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(stops.first?.item, stock.episode)
+        XCTAssertEqual(stops.first?.source, stock.source)
+        XCTAssertEqual(stops.first?.ticks, stock.runtime)
+        XCTAssertFalse(stopped.contains { $0.item == stock.next && ($0.kind == "start" || $0.kind == "media") })
+    }
+
     func testStockJellyfinCreditsWatchedOnIPhone() async throws {
         let environment = ProcessInfo.processInfo.environment
         let address = try fixture("MOONFIN_IPHONE_CREDITS_URL")

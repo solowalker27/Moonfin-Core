@@ -140,6 +140,9 @@ final class NativePlayerSession {
     private(set) var marker: PlaybackServer.Segment?
     #if os(iOS)
     private(set) var automaticCreditsLandedItem: AVPlayerItem?
+    private(set) var manualMarkerSeekID: UUID?
+    @ObservationIgnored private var markerSeekFence: (item: ObjectIdentifier, deadline: ContinuousClock.Instant)?
+    private static let markerSeekQuietInterval = Duration.milliseconds(1200)
     #endif
     private(set) var navigation = PlaybackNavigationMetadata()
     #if os(tvOS)
@@ -1008,12 +1011,13 @@ final class NativePlayerSession {
         }
     }
 
-    func seekRelative(by seconds: Double, reportsActivity: Bool = true) async {
+    func seekRelative(by seconds: Double, reportsActivity: Bool = true, fencesMarkerPrompts: Bool = false) async {
         if request.isLive {
             await seekLiveTV(.skip(seconds))
         } else {
             let position = max(0, navigationPosition + seconds)
-            await seekFromNavigation(to: min(position, navigationDuration ?? position), reportsActivity: reportsActivity)
+            await seekFromNavigation(to: min(position, navigationDuration ?? position), reportsActivity: reportsActivity,
+                                     fencesMarkerPrompts: fencesMarkerPrompts)
         }
     }
 
@@ -1206,7 +1210,7 @@ final class NativePlayerSession {
 
     /// Reports whether the current native player item completed the seek.
     @discardableResult
-    func seekFromNavigation(to position: Double, reportsActivity: Bool = true) async -> Bool {
+    func seekFromNavigation(to position: Double, reportsActivity: Bool = true, fencesMarkerPrompts: Bool = false) async -> Bool {
         guard !request.isLive, !seeking, !isFinished, prompt == nil,
               position.isFinite, position >= 0 else { return false }
         unpauseRewindPosition = nil
@@ -1229,6 +1233,21 @@ final class NativePlayerSession {
         }
         #endif
         guard player.currentItem != nil else { return false }
+        let quietlySeeks: Bool
+        #if os(iOS)
+        if fencesMarkerPrompts, request.isEpisode, supportsJellyfinAdditionalMarkers, let item = player.currentItem {
+            markerSeekFence = (ObjectIdentifier(item), ContinuousClock.now + Self.markerSeekQuietInterval)
+            marker = nil
+            nextUpWindow = .outside
+            automaticCreditsLandedItem = nil
+            manualMarkerSeekID = UUID()
+            quietlySeeks = true
+        } else {
+            quietlySeeks = false
+        }
+        #else
+        quietlySeeks = false
+        #endif
         if reportsActivity { onActivity?() }
         let target = timeline.resolve(mediaTime: position)
         if !target.isFinished, let stream, let parts = stream.plexMedia {
@@ -1239,7 +1258,7 @@ final class NativePlayerSession {
                 return false
             }
         }
-        return await seek(to: target)
+        return await seek(to: target, fencesMarkerPrompts: quietlySeeks)
     }
 
     #if os(iOS) || os(tvOS)
@@ -3311,6 +3330,9 @@ final class NativePlayerSession {
         #endif
         #if os(iOS)
         automaticCreditsLandedItem = nil
+        manualMarkerSeekID = nil
+        markerSeekFence = nil
+        markerState.clearSeekPromptFence()
         #endif
         player.replaceCurrentItem(with: item?.playerItem)
         previous?.cancelRequests()
@@ -4996,7 +5018,8 @@ final class NativePlayerSession {
     }
 
     @discardableResult
-    private func seek(to position: PlaybackTimeline.Position, autoplay: Bool? = nil) async -> Bool {
+    private func seek(to position: PlaybackTimeline.Position, autoplay: Bool? = nil,
+                      fencesMarkerPrompts: Bool = false) async -> Bool {
         if position.isFinished {
             finish(at: position.mediaTime)
             return false
@@ -5018,6 +5041,11 @@ final class NativePlayerSession {
                 lastObservedPlaybackTime = currentTime
                 setEditMute(timeline.resolve(playerTime: currentTime).isMuted)
                 updateAudioChapter(at: currentMediaTime)
+                #if os(iOS)
+                if fencesMarkerPrompts, let item = player.currentItem, markerSeekFence?.item == ObjectIdentifier(item) {
+                    markerSeekFence?.deadline = ContinuousClock.now + Self.markerSeekQuietInterval
+                }
+                #endif
                 updateMarker(at: currentMediaTime)
                 updateNextUpWindow(at: currentMediaTime)
                 updateSubtitleText()
@@ -5053,7 +5081,7 @@ final class NativePlayerSession {
         guard automaticMarkerSeek == nil, !isFinished, prompt == nil else { return }
         let active: PlaybackServer.Segment?
         switch markerState.decision(at: position, in: segments, preferences: markerPreferences,
-                                    allowsAdditionalKinds: supportsJellyfinAdditionalMarkers) {
+                                    allowsAdditionalKinds: supportsJellyfinAdditionalMarkers, fencesPrompt: isMarkerSeekFenced) {
         case .none:
             active = nil
         case .prompt(let segment):
@@ -5701,9 +5729,19 @@ final class NativePlayerSession {
         return result
     }
 
+    var isMarkerSeekFenced: Bool {
+        #if os(iOS)
+        guard let item = player.currentItem, let markerSeekFence,
+              markerSeekFence.item == ObjectIdentifier(item) else { return false }
+        return ContinuousClock.now < markerSeekFence.deadline
+        #else
+        return false
+        #endif
+    }
+
     private func updateNextUpWindow(at sourceTime: Double) {
         guard observesNextUp, !request.isAudio, !request.isLive, request.cinemaPreroll == nil else { return }
-        let window = nextUpTimeline.nextUpWindow(at: sourceTime)
+        let window = isMarkerSeekFenced ? .outside : nextUpTimeline.nextUpWindow(at: sourceTime)
         if window != nextUpWindow { nextUpWindow = window }
     }
 

@@ -40,6 +40,9 @@ REPLACEMENT_INTRO_END = 16
 TYPED_MARKER_EDIT = (19, 21)
 TYPED_MARKERS = {"Recap": (4, 19), "Commercial": (19, 31), "Preview": (33, 55)}
 SUCCESSOR_PREVIEW = (4, 18)
+MANUAL_SEEK_EDIT = (15, 18)
+MANUAL_SEEK_INTRO = (12, 34)
+MANUAL_SEEK_OUTRO = (41, 50)
 
 
 def edl_rows(edl_start, extra_cut):
@@ -54,7 +57,7 @@ def write_marker_chapters(path, chapters):
 
 
 def media(folder, credits, terminal, has_next, extra_cut=None, adjacent_markers=False, next_title=NEXT_TITLE,
-          pause_description=False, successor_edl_start=None, typed_markers=False):
+          pause_description=False, successor_edl_start=None, typed_markers=False, seek_markers=False):
     show = folder / "shows" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -94,6 +97,12 @@ START=4000
 END={marker_end}
 title={marker_title}
 {tail}""")
+    if seek_markers:
+        intro_start, intro_end = MANUAL_SEEK_INTRO
+        outro_start, outro_end = MANUAL_SEEK_OUTRO
+        write_marker_chapters(chapters, [("Cold Open", 0, intro_start), ("Intro", intro_start, intro_end),
+                                        ("Story", intro_end, outro_start), ("Credits", outro_start, outro_end),
+                                        ("Final Scene", outro_end, 65)])
     if typed_markers:
         authored = [(title, *times) for title, times in TYPED_MARKERS.items()]
         write_marker_chapters(chapters, [("Cold Open", 0, 4), *authored[:2], ("Story", 31, 33),
@@ -123,7 +132,7 @@ title={marker_title}
 
 
 def prepare(address, credits, terminal, has_next, holds_stop, extra_cut=None, adjacent_markers=False,
-            next_title=NEXT_TITLE, typed_markers=False):
+            next_title=NEXT_TITLE, typed_markers=False, seek_markers=False):
     bootstrap = JELLYFIN(address)
     for _ in range(40):
         try:
@@ -173,7 +182,11 @@ def prepare(address, credits, terminal, has_next, holds_stop, extra_cut=None, ad
         raise RuntimeError("Stock Jellyfin did not expose its Media Segment Scan task.")
     admin.request(f"/ScheduledTasks/Running/{task['Id']}", "POST")
     marker_type = "Outro" if credits else "Intro"
+    marker_start = MARKER_START
     marker_end = MEDIA_END if terminal else 360_000_000
+    if seek_markers:
+        marker_type = "Intro"
+        marker_start, marker_end = (value * 10_000_000 for value in MANUAL_SEEK_INTRO)
     if typed_markers:
         marker_type = "Recap"
         marker_end = TYPED_MARKERS[marker_type][1] * 10_000_000
@@ -192,6 +205,9 @@ def prepare(address, credits, terminal, has_next, holds_stop, extra_cut=None, ad
         marker = next((segment for segment in segments if segment["Type"] == marker_type), None)
         following = next((segment for segment in segments if segment["Type"] == "Outro"), None)
         if marker and (not adjacent_markers or following):
+            if seek_markers and not exact_segment(segments, "Outro", MANUAL_SEEK_OUTRO, episode_id):
+                time.sleep(1)
+                continue
             if not typed_markers:
                 break
             successor_segments = viewer.request(f"/MediaSegments/{successor_id}")["Items"]
@@ -201,17 +217,20 @@ def prepare(address, credits, terminal, has_next, holds_stop, extra_cut=None, ad
         time.sleep(1)
     else:
         raise RuntimeError(f"The Chapter Segments Provider did not publish {marker_type}: {episode['Chapters']}")
-    if (marker["StartTicks"], marker["EndTicks"]) != (MARKER_START, marker_end):
+    if (marker["StartTicks"], marker["EndTicks"]) != (marker_start, marker_end):
         raise RuntimeError(f"The official provider did not preserve the {marker_type} chapter's original range.")
     if adjacent_markers and (following["StartTicks"], following["EndTicks"]) != (marker_end, 360_000_000):
         raise RuntimeError("The official provider did not publish the exact adjacent Credits range.")
     stock = {
         "version": version, "series": episode["SeriesId"], "season": episode["SeasonId"], "episode": episode_id,
-        "source": source, "introStart": MARKER_START, "introEnd": marker_end, "edlStart": edl_start * 10_000_000,
+        "source": source, "introStart": marker_start, "introEnd": marker_end, "edlStart": edl_start * 10_000_000,
         "markerType": marker_type, "runtime": MEDIA_END, "next": successor["Id"] if successor else None,
         "nextSource": successor["MediaSources"][0]["Id"] if successor else None,
         "nextTitle": successor["Name"] if successor else None, "holdsEpisodeStop": holds_stop,
     }
+    if seek_markers:
+        stock["typedMarkers"] = segments
+        stock["markerEditEnd"] = MANUAL_SEEK_EDIT[1] * 10_000_000
     if typed_markers:
         stock["typedMarkers"] = segments
         stock["successorMarkers"] = successor_segments
@@ -325,7 +344,8 @@ def server(options):
             for name in ("Jellyfin.Plugin.ChapterSegments.dll", "meta.json"):
                 (chapters_dir / name).write_bytes(archive.read(name))
         typed_markers = options.case == "typed-phone-markers"
-        tracks_watched_state = options.case.startswith("watched-") or options.case in ("early-iphone-auto-credits", "typed-phone-markers")
+        seek_markers = options.case == "seek-phone-markers"
+        tracks_watched_state = options.case.startswith("watched-") or options.case in ("early-iphone-auto-credits", "typed-phone-markers", "seek-phone-markers")
         is_phone_credits = options.case in ("skip-phone-progress", "skip-phone-none", "hide-phone-skip")
         credits = options.case.startswith(("credits-", "early-", "next-phone-")) or tracks_watched_state or is_phone_credits
         terminal = options.case in ("credits-next", "credits-refuse", "next-phone-terminal")
@@ -339,15 +359,18 @@ def server(options):
         extra_cut = REPLACEMENT_CUT if adjacent_markers else COUNTDOWN_CUT if countdown_edit else None
         if typed_markers:
             extra_cut = TYPED_MARKER_EDIT
+        if seek_markers:
+            extra_cut = MANUAL_SEEK_EDIT
         next_title = LONG_NEXT_TITLE if options.case in ("next-phone-default", "next-phone-timer") else NEXT_TITLE
         pause_description = options.case in ("hide-phone-settings", "hide-phone-off", "hide-phone-five",
                                             "hide-phone-dismiss", "hide-phone-replacement")
         successor_edl_start = 7 if options.case in ("early-iphone-auto-credits", "typed-phone-markers") else None
         media(library, credits, terminal, has_next, extra_cut=extra_cut, adjacent_markers=adjacent_markers,
               next_title=next_title, pause_description=pause_description, successor_edl_start=successor_edl_start,
-              typed_markers=typed_markers)
+              typed_markers=typed_markers, seek_markers=seek_markers)
+        label = "iphone-seek-marker-precedence" if seek_markers else "stock-tvos-intro"
         container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
-                        "--label", "org.moonfin.fixture=stock-tvos-intro",
+                        "--label", f"org.moonfin.fixture={label}",
                         "--mount", f"type=bind,source={config},target=/config",
                         "--mount", f"type=bind,source={cache},target=/cache",
                         "--mount", f"type=bind,source={library},target=/media,readonly", IMAGE, capture=True).strip()
@@ -356,7 +379,8 @@ def server(options):
             stock_address = f"http://127.0.0.1:{stock_port}"
             stock, password, admin, viewer_id = prepare(stock_address, credits, terminal, has_next, holds_stop,
                                                        extra_cut=extra_cut, adjacent_markers=adjacent_markers,
-                                                       next_title=next_title, typed_markers=typed_markers)
+                                                       next_title=next_title, typed_markers=typed_markers,
+                                                       seek_markers=seek_markers)
             if successor_edl_start is not None:
                 viewer, _ = AUTHENTICATE(stock_address, "viewer", password)
                 query = urlencode({"mediaSourceId": stock["nextSource"]})
@@ -422,7 +446,7 @@ def main():
                                              "credits-next", "credits-refuse", "early-next", "early-refuse",
                                              "early-back", "early-no-next", "early-settings",
                                              "early-dismiss", "early-off", "early-auto", "early-iphone-countdown",
-                                             "early-iphone-auto-credits", "typed-phone-markers",
+                                             "early-iphone-auto-credits", "typed-phone-markers", "seek-phone-markers",
                                              "watched-activate", "watched-cancel", "watched-refuse",
                                              "watched-auto", "watched-auto-refuse", "watched-auto-off",
                                              "watched-auto-stale", "countdown-default", "credits-countdown-progress",
@@ -444,7 +468,7 @@ def main():
     if options.simulator and (options.result_bundle is None or (options.derived_data is None and options.xctestrun is None)):
         parser.error("--simulator requires --result-bundle and --derived-data or --xctestrun")
     if options.platform == "iphone" and (options.case.startswith(("early-style-", "early-autohide-"))
-                                        or not (options.case in ("activate", "typed-phone-markers") or options.case.startswith(("early-", "watched-", "skip-phone-", "next-phone-", "hide-phone-")))):
+                                        or not (options.case in ("activate", "typed-phone-markers", "seek-phone-markers") or options.case.startswith(("early-", "watched-", "skip-phone-", "next-phone-", "hide-phone-")))):
         parser.error("The iPhone workflow supports the stock Intro, Credits watched, early Next Up, and Skip countdown cases.")
     test = {
         "activate": "testStockJellyfinIntroSelectSeeksToItsOriginalEndOnAppleTV",
@@ -502,6 +526,9 @@ def main():
                 elif options.case.startswith("skip-phone-"):
                     prefix = "MOONFIN_IPHONE_SKIP_COUNTDOWN"
                     iphone_test = "testStockJellyfinSkipCountdownOnIPhone"
+                elif options.case == "seek-phone-markers":
+                    prefix = "MOONFIN_IPHONE_SEEK_MARKERS"
+                    iphone_test = "testStockJellyfinManualSeeksFenceAskMarkersButKeepAutomaticCredits"
                 elif options.case == "typed-phone-markers":
                     prefix = "MOONFIN_IPHONE_TYPED_MARKERS"
                     iphone_test = "testStockJellyfinRecapCommercialAndPreviewActionsOnIPhone"
