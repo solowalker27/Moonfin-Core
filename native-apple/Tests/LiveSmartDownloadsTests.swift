@@ -30,11 +30,15 @@ final class LiveSmartDownloadsTests: XCTestCase {
         let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
         let library = DownloadLibrary.production
         let deletingSeason = environment["MOONFIN_SAVED_SHOW_DELETION_KEY"] != nil
+        let asksWatched = environment["MOONFIN_SAVED_SHOW_ASK_KEY"] != nil
         let queueingSeason = environment["MOONFIN_SAVED_SHOW_QUEUE_KEY"] != nil
         let playingNextUnwatched = environment["MOONFIN_SAVED_SHOW_UNWATCHED_KEY"] != nil
         let bookmarkKey = deletingSeason ? "first" : (queueingSeason ? "secondStart" : "secondResume")
-        let bookmarks: [String: Int64] = playingNextUnwatched ? ["special": 180_000_000, "first": 320_000_000]
-            : [bookmarkKey: 240_000_000]
+        let bookmarks: [String: Int64] = if asksWatched {
+            ["first": 240_000_000, "secondStart": 548_000_000, "special": 548_000_000, "solo": 548_000_000]
+        } else {
+            playingNextUnwatched ? ["special": 180_000_000, "first": 320_000_000] : [bookmarkKey: 240_000_000]
+        }
 
         for (key, season, episode) in [
             ("special", 0, 1), ("first", 1, 1), ("secondStart", 2, 1),
@@ -52,6 +56,8 @@ final class LiveSmartDownloadsTests: XCTestCase {
             let request = try server.downloadRequest(for: id, mediaSourceID: source)
             library.download(itemID: id, title: media.name, accountID: profile.accountID, request: request,
                              runtimeTicks: media.runtimeTicks, mediaType: media.type, seriesID: media.seriesID,
+                             automatic: asksWatched && key == "secondResume",
+                             automaticKind: asksWatched && key == "secondResume" ? .followedSeries : nil,
                              episodeMetadata: DownloadEpisodeMetadata(media), mediaSourceID: source, useBackgroundTransfer: false,
                              presentationMetadata: DownloadPresentationMetadata(productionYear: media.productionYear,
                                                                                 officialRating: media.officialRating,
@@ -66,11 +72,18 @@ final class LiveSmartDownloadsTests: XCTestCase {
             let playable = try await AVURLAsset(url: library.file(for: saved)).load(.isPlayable)
             XCTAssertTrue(playable)
             XCTAssertEqual(saved.mediaSourceID, source)
+            if asksWatched {
+                let local = library.file(for: saved)
+                let runtime = try XCTUnwrap(media.runtimeTicks)
+                let completed = library.manualDownloadCompletion(itemID: id, accountID: owner.accountID, file: local, ticks: runtime)
+                XCTAssertEqual(completed?.itemID, key == "secondResume" || key == "foreign" ? nil : id)
+                XCTAssertNil(library.manualDownloadCompletion(itemID: id, accountID: owner.accountID, file: local, ticks: runtime * 89 / 100))
+            }
             if let bookmark = bookmarks[key] { library.savePosition(bookmark, for: saved) }
         }
         XCTAssertEqual(library.items(for: owner.accountID).count, 5)
         XCTAssertEqual(library.items(for: foreign.accountID).count, 1)
-        if deletingSeason {
+        if deletingSeason || asksWatched {
             for profile in [owner, foreign] {
                 await library.restoreOfflineSubtitles(session: profile)
                 XCTAssertTrue(library.items(for: profile.accountID).allSatisfy { library.offlineSubtitles(for: $0).count == 1 })

@@ -35,6 +35,11 @@ struct MoonfinLibraryShell: View {
     }
 
     #if os(iOS)
+    private struct WatchedDownloadPrompt {
+        let item: DownloadedMedia
+        let profileRevision: UUID
+    }
+
     private struct GuideRecordingsHandoff: Identifiable {
         let id = UUID()
         let tab: DestinationTab
@@ -71,6 +76,10 @@ struct MoonfinLibraryShell: View {
     @State private var albumBrowsing: AlbumBrowsing?
     @State private var albumInlineMenuPlaybackID: UUID?
     @State private var detailsOriginalPlayback: Task<Void, Never>?
+    @State private var watchedDownloadCandidates: [WatchedDownloadPrompt] = []
+    @State private var watchedDownloadPrompt: WatchedDownloadPrompt?
+    @State private var watchedDownloadPromptWork: Task<Void, Never>?
+    @AppStorage(ManualDownloadRemovalPreferences.storageKey) private var manualRemovalData = Data()
     @State private var followedEvents = AutoDownloadEventDebouncer()
     @AppStorage(AutoDownloadPreferences.enabledKey) private var followsNewEpisodes = true
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnlyDownloads = false
@@ -243,14 +252,28 @@ struct MoonfinLibraryShell: View {
                 guard previous != nil, current != nil, let session else { return }
                 followedEvents.readyChanged(for: session)
             }
-            .onDisappear { followedEvents.stop() }
+            .onDisappear {
+                followedEvents.stop()
+                clearWatchedDownloadPrompts()
+            }
             .onChange(of: accounts.activeProfileRevision) {
+                clearWatchedDownloadPrompts()
                 discardStaleTabletQuickLook()
                 if let albumBrowsing, !authorizesAlbumBrowsing(albumBrowsing) {
                     closeAlbumBrowsing(albumBrowsing)
                 }
             }
+            .onChange(of: asksToRemoveWatchedDownloads) {
+                if !asksToRemoveWatchedDownloads { clearWatchedDownloadPrompts() }
+            }
+            .onChange(of: scenePhase) {
+                if scenePhase == .active { scheduleWatchedDownloadPrompt() }
+            }
             .onChange(of: playback?.phonePresentationID) {
+                if playback != nil {
+                    watchedDownloadPromptWork?.cancel()
+                    watchedDownloadPrompt = nil
+                }
                 if let albumBrowsing, albumBrowsing.presentationID != playback?.phonePresentationID {
                     closeAlbumBrowsing(albumBrowsing)
                     if playback == nil { playbackDismissed() }
@@ -273,6 +296,16 @@ struct MoonfinLibraryShell: View {
                 Button("OK", role: .cancel) { downloads.error = nil }
             } message: {
                 Text(downloads.error ?? "")
+            }
+            .alert("Delete this download?", isPresented: Binding(
+                get: { watchedDownloadPrompt != nil },
+                set: { if !$0 { watchedDownloadPrompt = nil } }
+            ), presenting: watchedDownloadPrompt) { prompt in
+                Button("Not Now", role: .cancel) { scheduleWatchedDownloadPrompt() }
+                Button("Keep") { resolveWatchedDownload(prompt, keep: true) }
+                Button("Delete", role: .destructive) { resolveWatchedDownload(prompt, keep: false) }
+            } message: { prompt in
+                Text("You finished \(prompt.item.title). Delete its download to free up space, or keep it and stop asking.")
             }
         #else
         sessionSurface
@@ -826,8 +859,18 @@ struct MoonfinLibraryShell: View {
                 }
                 return (requests, audiobookListingIsComplete)
             },
-            onFinish: playbackFinished, onPosition: { request, ticks in
+            onFinish: { request in
+                playbackFinished(request)
+                #if os(iOS)
+                if let duration = request.runtimeTicks {
+                    recordWatchedDownload(request, ticks: duration, in: playback)
+                }
+                #endif
+            }, onPosition: { request, ticks in
                 playbackPositionChanged(request, ticks, presentation: playback)
+                #if os(iOS)
+                recordWatchedDownload(request, ticks: ticks, in: playback)
+                #endif
             }, onClose: onClose,
             remoteSignal: remoteSignal, catalog: catalog, liveTVSession: session,
             loadCinemaPrerolls: cinemaPrerollLoader(for: playback),
@@ -1849,6 +1892,7 @@ struct MoonfinLibraryShell: View {
             }
         }
         downloads.setSmartDownloadPlayback(itemID: nil, accountID: accountID)
+        scheduleWatchedDownloadPrompt()
         if kidsModePolicy.allows(.downloads), let session {
             Task {
                 await downloads.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
@@ -1865,6 +1909,63 @@ struct MoonfinLibraryShell: View {
     }
 
     #if os(iOS)
+
+    private var asksToRemoveWatchedDownloads: Bool {
+        guard UIDevice.current.userInterfaceIdiom == .phone, let session, session.kind == .jellyfin,
+              accounts.active == session, !kidsModePolicy.enabled, kidsModePolicy.allows(.downloads) else { return false }
+        return ManualDownloadRemovalPreferences(data: manualRemovalData).asks(for: session.accountID)
+    }
+
+    private func recordWatchedDownload(_ request: PlaybackRequest, ticks: Int64, in presentation: PresentedPlayback) {
+        guard asksToRemoveWatchedDownloads, playback?.phonePresentationID == presentation.phonePresentationID,
+              let session, request.accountID == session.accountID, let file = request.localURL,
+              !request.isAudio, !request.isLive else { return }
+        let current = downloads.manualDownloadCompletion(itemID: request.itemID, accountID: session.accountID, file: file, ticks: ticks)
+        if let index = watchedDownloadCandidates.firstIndex(where: {
+            $0.item.itemID == request.itemID && downloads.file(for: $0.item) == file
+        }) {
+            if current == nil { watchedDownloadCandidates.remove(at: index) }
+        } else if let current {
+            watchedDownloadCandidates.append(WatchedDownloadPrompt(item: current, profileRevision: accounts.activeProfileRevision))
+        }
+    }
+
+    private func scheduleWatchedDownloadPrompt() {
+        guard asksToRemoveWatchedDownloads, playback == nil, scenePhase == .active,
+              !watchedDownloadCandidates.isEmpty else { return }
+        watchedDownloadPromptWork?.cancel()
+        watchedDownloadPromptWork = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, playback == nil, watchedDownloadPrompt == nil, scenePhase == .active else { return }
+            while !watchedDownloadCandidates.isEmpty {
+                let next = watchedDownloadCandidates.removeFirst()
+                if currentWatchedDownload(next) != nil {
+                    watchedDownloadPrompt = next
+                    return
+                }
+            }
+        }
+    }
+
+    private func currentWatchedDownload(_ prompt: WatchedDownloadPrompt) -> DownloadedMedia? {
+        guard asksToRemoveWatchedDownloads, playback == nil, scenePhase == .active,
+              accounts.activeProfileRevision == prompt.profileRevision, prompt.item.accountID == session?.accountID else { return nil }
+        return downloads.currentManualDownload(prompt.item)
+    }
+
+    private func resolveWatchedDownload(_ prompt: WatchedDownloadPrompt, keep: Bool) {
+        if let exact = currentWatchedDownload(prompt) {
+            if keep { downloads.setKept(true, for: exact) } else { downloads.remove(exact) }
+        }
+        scheduleWatchedDownloadPrompt()
+    }
+
+    private func clearWatchedDownloadPrompts() {
+        watchedDownloadPromptWork?.cancel()
+        watchedDownloadPromptWork = nil
+        watchedDownloadCandidates.removeAll()
+        watchedDownloadPrompt = nil
+    }
 
     private var canStartDownloads: Bool { session?.kind != .plex || plexDownloadsAllowed }
 

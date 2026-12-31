@@ -1120,6 +1120,23 @@ final class DownloadLibrary {
         }
     }
 
+    func manualDownloadCompletion(itemID: String, accountID: String, file: URL, ticks: Int64) -> DownloadedMedia? {
+        guard let item = items(for: accountID).first(where: { $0.itemID == itemID && self.file(for: $0) == file }),
+              let runtime = item.runtimeTicks, runtime > 0, ticks >= runtime - runtime / 10 else { return nil }
+        return currentManualDownload(item)
+    }
+
+    func currentManualDownload(_ expected: DownloadedMedia) -> DownloadedMedia? {
+        guard let index = currentDownload(matching: expected) else { return nil }
+        let item = items[index]
+        guard item.accountID == expected.accountID, item.itemID == expected.itemID,
+              item.mediaSourceID == expected.mediaSourceID, item.downloadedAt == expected.downloadedAt,
+              item.mediaType == "Movie" || item.mediaType == "Episode",
+              item.kept != true, item.automaticallyDownloaded != true, item.automaticKind == nil,
+              item.localFileSize(in: folder) != nil else { return nil }
+        return item
+    }
+
     func setKept(_ kept: Bool, for item: DownloadedMedia) {
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
         var updated = items

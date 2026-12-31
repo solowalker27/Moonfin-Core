@@ -77,10 +77,28 @@ struct DownloadTransportPreferencesByAccount {
     }
 }
 
+struct ManualDownloadRemovalPreferences {
+    static let storageKey = "downloads.askBeforeRemovingWatched"
+    private var viewers: Set<String>
+
+    init(data: Data) {
+        viewers = Set((try? JSONDecoder().decode([String].self, from: data)) ?? [])
+    }
+
+    var data: Data { (try? JSONEncoder().encode(viewers.sorted())) ?? Data() }
+
+    func asks(for viewer: String) -> Bool { viewers.contains(viewer) }
+
+    mutating func setAsks(_ enabled: Bool, for viewer: String) {
+        if enabled { viewers.insert(viewer) } else { viewers.remove(viewer) }
+    }
+}
+
 struct DownloadSettingsView: View {
     @Environment(DownloadLibrary.self) private var downloads
     @Environment(Accounts.self) private var accounts
     @AppStorage(DownloadTransportPreferencesByAccount.storageKey) private var accountTransportData = Data()
+    @AppStorage(ManualDownloadRemovalPreferences.storageKey) private var manualRemovalData = Data()
     @AppStorage(DownloadActivity.preferenceKey) private var reportActivity = true
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnly = false
     @AppStorage(DownloadStoragePolicy.limitMBKey) private var storageLimitMB = 0
@@ -113,6 +131,18 @@ struct DownloadSettingsView: View {
             var policies = DownloadTransportPreferencesByAccount(data: accountTransportData)
             policies.set(updated, for: account.accountID)
             accountTransportData = policies.data
+        }
+    }
+
+    private func askBeforeRemovingWatched(_ account: ServerSession) -> Binding<Bool> {
+        let revision = accounts.activeProfileRevision
+        return Binding {
+            ManualDownloadRemovalPreferences(data: manualRemovalData).asks(for: account.accountID)
+        } set: { value in
+            guard scopedAccount == account, accounts.activeProfileRevision == revision else { return }
+            var preferences = ManualDownloadRemovalPreferences(data: manualRemovalData)
+            preferences.setAsks(value, for: account.accountID)
+            manualRemovalData = preferences.data
         }
     }
 
@@ -186,6 +216,14 @@ struct DownloadSettingsView: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("settings.downloads.storageLimit")
+                if let account = scopedAccount {
+                    Picker("Remove Watched Downloads", selection: askBeforeRemovingWatched(account)) {
+                        Text("Never").tag(false)
+                        Text("Ask me").tag(true)
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("settings.downloads.removeWatchedAsk")
+                }
                 DownloadNotificationAccessRow()
             }
             Section {

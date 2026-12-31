@@ -159,6 +159,8 @@ INTERPOLATED_TRANSLATION_KEYS = {
     "%@ (Episode Writer)": ("episodeWriterWithRole", "{role}"),
     "Remove %@ from %@?": ("removeFromPlaylistConfirm", ("{item}", "{playlist}")),
     "Delete %@": ("savedMediaDeleteSeason", "{season}"),
+    "You finished %@. Delete its download to free up space, or keep it and stop asking.":
+        ("deleteFinishedDownloadMessage", "{title}"),
     "You: %@": ("chatYouSaid", "{text}"),
     "Take back the request you sent to %@?": ("friendsCancelRequestBody", "{name}"),
     "Remove %@ from your friends? You can add them again later.": ("friendsRemoveBody", "{name}"),

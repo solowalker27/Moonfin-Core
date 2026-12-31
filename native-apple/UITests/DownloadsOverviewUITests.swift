@@ -446,6 +446,121 @@ final class DownloadsOverviewUITests: XCTestCase {
         XCTAssertFalse(app.buttons["downloads.item.\(foreignID)"].exists)
     }
 
+    // test/offline/remove_watched_planner_test.dart and finished_download_dialog.dart
+    @MainActor
+    func testStockJellyfinAsksAfterTheOwnedDownloadedEpisodeStopsNearItsEnd() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_SAVED_SHOW_URL"], let url = URL(string: address),
+              url.host() == "127.0.0.1", let fixtureKey = environment["MOONFIN_SAVED_SHOW_ASK_KEY"] else {
+            throw XCTSkip("Run the signed stock iPhone Saved Shows fixture with --ask-watched.")
+        }
+        continueAfterFailure = false
+        let payload = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_EPISODES"])
+        let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+        let group = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_GROUP"])
+        let solo = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_SOLO"])
+        let app = try openStockSavedShows(at: address)
+        defer { app.terminate() }
+
+        struct Receipt: Decodable {
+            let offline: Bool
+            let videoReads: Int
+            let deletionRequests: Int
+        }
+        func receipt(_ route: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(fixtureKey, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func row(_ key: String) throws -> XCUIElement {
+            app.buttons["downloads.item.\(try XCTUnwrap(episodes[key]))"].firstMatch
+        }
+
+        selectTab("Settings", in: app)
+        let downloadsSettings = app.buttons["settings.downloads"].firstMatch
+        for _ in 0..<10 where !downloadsSettings.isHittable { app.swipeUp() }
+        tap(downloadsSettings, in: app)
+        let policy = app.buttons["settings.downloads.removeWatchedAsk"].firstMatch
+        for _ in 0..<10 where !policy.isHittable { app.swipeUp() }
+        XCTAssertTrue(policy.label.contains("Never") || policy.value as? String == "Never")
+        tap(policy, in: app)
+        tap(app.buttons["Ask me"].firstMatch, in: app)
+        XCTAssertTrue(policy.label.contains("Ask me") || policy.value as? String == "Ask me")
+        selectTab("Downloads", in: app)
+
+        let prompt = app.alerts["Delete this download?"].firstMatch
+        let show = app.navigationBars["Offline Atlas"]
+        let showLink = app.buttons["downloads.series.\(group)"].firstMatch
+        let soloLink = app.buttons["downloads.series.\(solo)"].firstMatch
+        let season = app.descendants(matching: .any)["downloads.series.season"].firstMatch
+        tap(showLink, in: app)
+        func selectSeason(_ name: String) {
+            tap(season, in: app)
+            tap(app.buttons[name].firstMatch, in: app)
+        }
+        func close() {
+            let closeButton = app.revealPlayerCloseControl()
+            if !closeButton.waitForExistence(timeout: 2) { _ = app.revealPlayerCloseControl() }
+            tap(closeButton, in: app)
+        }
+        func respond(_ choice: String, file: String) {
+            XCTAssertTrue(prompt.waitForExistence(timeout: 12), app.debugDescription)
+            let message = prompt.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", file)).firstMatch
+            XCTAssertTrue(message.exists, prompt.debugDescription)
+            tap(prompt.buttons[choice].firstMatch, in: app)
+            XCTAssertTrue(prompt.waitForNonExistence(timeout: 8))
+        }
+        let blocked = try await receipt("details-offline", method: "POST")
+        XCTAssertTrue(blocked.offline)
+
+        selectSeason("Season 1")
+        let early = try row("first")
+        tap(early, in: app)
+        close()
+        XCTAssertTrue(early.waitForExistence(timeout: 8))
+        XCTAssertFalse(prompt.waitForExistence(timeout: 1.5), "Below ninety percent must not offer removal.")
+
+        selectSeason("Season 2")
+        let keep = try row("secondStart")
+        let sibling = try row("secondResume")
+        tap(keep, in: app)
+        let queue = app.buttons["playback.queue"].firstMatch
+        if !queue.waitForExistence(timeout: 2) { _ = app.revealPlayerCloseControl() }
+        tap(queue, in: app)
+        let nextID = try XCTUnwrap(episodes["secondResume"])
+        tap(app.buttons["playback.queue.item.\(nextID)"].firstMatch, in: app)
+        if !queue.waitForExistence(timeout: 2) { _ = app.revealPlayerCloseControl() }
+        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Return Point"), object: queue)
+        await fulfillment(of: [advanced], timeout: 8)
+        XCTAssertFalse(prompt.waitForExistence(timeout: 1.5), "A continuing downloaded queue must not be interrupted.")
+        close()
+        respond("Keep", file: "Second Survey")
+        XCTAssertTrue(keep.exists && sibling.exists)
+        XCTAssertFalse(try row("foreign").exists)
+
+        selectSeason("Specials")
+        let delete = try row("special")
+        tap(delete, in: app)
+        close()
+        respond("Delete", file: "Hidden Map")
+        XCTAssertTrue(delete.waitForNonExistence(timeout: 8))
+
+        if show.exists { tap(show.buttons["BackButton"].firstMatch, in: app) }
+        tap(soloLink, in: app)
+        let postpone = try row("solo")
+        tap(postpone, in: app)
+        close()
+        respond("Not Now", file: "Only Trail")
+        XCTAssertTrue(postpone.waitForExistence(timeout: 8))
+        let final = try await receipt("details-receipt")
+        XCTAssertTrue(final.offline)
+        XCTAssertEqual(final.videoReads, 0)
+        XCTAssertEqual(final.deletionRequests, 0)
+    }
+
     // DownloadsHome._openRowMenu and _nextUnwatched select the first zero-position saved episode or fall back to the first.
     @MainActor
     func testStockSavedShowPlaysNextUnwatchedThenFallsBackToFirstBookmark() async throws {
