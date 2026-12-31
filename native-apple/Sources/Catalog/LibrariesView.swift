@@ -1417,7 +1417,7 @@ struct LibraryItemsView: View {
             #endif
         }
         .navigationDestination(for: JellyfinBookTitles.Route.self) { route in
-            JellyfinBookTitlesView(scope: route.scope, isCurrent: { localBooksScope == route.scope }, open: open)
+            JellyfinBookTitlesView(scope: route.scope, kind: route.kind, isCurrent: { localBooksScope == route.scope }, open: open)
                 #if os(tvOS)
                 .onAppear {
                     if localBooksScope == route.scope { tvBookReturn = (route.scope, .bookTitles) }
@@ -1568,6 +1568,10 @@ struct LibraryItemsView: View {
                 Label("Series", systemImage: "books.vertical")
             }
             .accessibilityIdentifier("catalog.library.books-series")
+            NavigationLink(value: JellyfinBookTitles.Route(scope: localBooksScope, kind: .favorites)) {
+                Label("Favorites", systemImage: "heart")
+            }
+            .accessibilityIdentifier("catalog.library.books-favorites")
         }
         #endif
         #if os(tvOS)

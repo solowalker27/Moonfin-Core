@@ -116,23 +116,24 @@ struct JellyfinBookSeries {
         }
     }
 
-    static func books(in scope: Scope, fields: String = "SeriesName,ParentId",
+    static func books(in scope: Scope, fields: String = "SeriesName,ParentId", favoritesOnly: Bool = false,
                       whileCurrent isCurrent: @MainActor () -> Bool,
                       decodePage: (Data) throws -> MediaPage = { try JSONDecoder().decode(MediaPage.self, from: $0) }) async throws -> [MediaItem] {
-        try await items(in: scope, kinds: bookKinds, fields: fields, whileCurrent: isCurrent, decodePage: decodePage)
+        try await items(in: scope, kinds: bookKinds, fields: fields, favoritesOnly: favoritesOnly,
+                        whileCurrent: isCurrent, decodePage: decodePage)
     }
 
     static func folders(in scope: Scope, whileCurrent isCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
         try await items(in: scope, kinds: ["Folder"], fields: "ParentId", whileCurrent: isCurrent)
     }
 
-    private static func items(in scope: Scope, kinds: [String], fields: String,
+    private static func items(in scope: Scope, kinds: [String], fields: String, favoritesOnly: Bool = false,
                               whileCurrent isCurrent: @MainActor () -> Bool,
                               decodePage: (Data) throws -> MediaPage = { try JSONDecoder().decode(MediaPage.self, from: $0) }) async throws -> [MediaItem] {
         let viewer = scope.viewer
         guard viewer.kind == .jellyfin, !viewer.token.isEmpty, !scope.libraryID.isEmpty else { throw MediaServerError.invalidURL }
         let server = MediaServer(session: viewer)
-        let query = [
+        var query = [
             URLQueryItem(name: "ParentId", value: scope.libraryID),
             URLQueryItem(name: "Recursive", value: "true"),
             URLQueryItem(name: "IncludeItemTypes", value: kinds.joined(separator: ",")),
@@ -144,6 +145,9 @@ struct JellyfinBookSeries {
             URLQueryItem(name: "Limit", value: String(MediaServer.pageSize)),
             URLQueryItem(name: "EnableTotalRecordCount", value: "true"),
         ]
+        if favoritesOnly {
+            query += [URLQueryItem(name: "IsFavorite", value: "true"), URLQueryItem(name: "EnableUserData", value: "true")]
+        }
         var pages = Pages(kinds: Set(kinds))
         repeat {
             try Task.checkCancellation()
@@ -154,7 +158,11 @@ struct JellyfinBookSeries {
             let response = try await server.send(request)
             try Task.checkCancellation()
             guard await isCurrent() else { throw CancellationError() }
-            try pages.append(decodePage(response))
+            let page = try decodePage(response)
+            guard !favoritesOnly || page.items.allSatisfy({ $0.userData?.isFavorite == true }) else {
+                throw MediaServerError.invalidResponse
+            }
+            try pages.append(page)
         } while !pages.isComplete
         return pages.items
     }

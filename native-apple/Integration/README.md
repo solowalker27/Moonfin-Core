@@ -1373,6 +1373,19 @@ Moonbase saves use a read-before-upload comparison against the last synchronized
 
 The gameplay fixture also serves synthetic firmware and ZIP-delivered disc tracks. Moonfin stages BIOS files in the Libretro system directory, prepares archived PlayStation CUE tracks and M3U playlists, and switches discs in-session on cores that advertise disk control.
 
+## iPhone Jellyfin Books Favorites
+
+Run the stock Favorites fixture with one dedicated iPhone simulator. A probe-only run verifies the ordinary viewer query without a simulator.
+
+```sh
+python3 native-apple/Integration/run-live-jellyfin-iphone-book-favorites.py SIMULATOR_ID \
+  --derived-data /private/tmp/MoonfinStockBookFavorites \
+  --result-bundle /private/tmp/MoonfinStockBookFavorites.xcresult \
+  --receipt /private/tmp/MoonfinStockBookFavorites.json
+```
+
+The fixture gives ordinary viewers different favorites in the same Books library and grants one viewer access to a restricted library with a duplicate-name EPUB. It verifies two authorized typed pages, format switching, and exact EPUB, M4B and CBZ Details and Back on iPhone. The app performs no favorite mutation or media request.
+
 ## Apple TV Jellyfin Books
 
 Run the stock Books fixture with one dedicated Apple TV simulator. Repeat with `--resume-book` and a fresh result bundle to verify the primary **Resume Reading** action from a real saved Jellyfin position.

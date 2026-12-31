@@ -2,8 +2,18 @@
 import SwiftUI
 
 struct JellyfinBookTitles {
+    enum Kind: String, Hashable {
+        case titles, favorites
+
+        var title: LocalizedStringKey { self == .favorites ? LocalizedStringKey("Favorites") : LocalizedStringKey("Titles") }
+        var empty: LocalizedStringKey { self == .favorites ? LocalizedStringKey("No favorites yet") : LocalizedStringKey("No Titles") }
+        var unavailable: LocalizedStringKey { self == .favorites ? LocalizedStringKey("Book Favorites Unavailable") : LocalizedStringKey("Book Titles Unavailable") }
+        var loading: LocalizedStringKey { self == .favorites ? LocalizedStringKey("Loading Book Favorites") : LocalizedStringKey("Loading Titles") }
+    }
+
     struct Route: Hashable {
         let scope: JellyfinBookSeries.Scope
+        var kind: Kind = .titles
     }
 
     enum Format: String, CaseIterable, Identifiable {
@@ -93,9 +103,11 @@ struct JellyfinBookTitles {
         }
     }
 
-    static func snapshot(in scope: JellyfinBookSeries.Scope, whileCurrent isCurrent: @MainActor () -> Bool) async throws -> Snapshot {
+    static func snapshot(in scope: JellyfinBookSeries.Scope, kind: Kind = .titles,
+                         whileCurrent isCurrent: @MainActor () -> Bool) async throws -> Snapshot {
         var formats: [String: Format] = [:]
-        let titles = try await JellyfinBookSeries.books(in: scope, fields: "Path,MediaSources", whileCurrent: isCurrent) { data in
+        let titles = try await JellyfinBookSeries.books(in: scope, fields: "Path,MediaSources", favoritesOnly: kind == .favorites,
+                                                       whileCurrent: isCurrent) { data in
             let page = try JSONDecoder().decode(Page.self, from: data)
             formats.merge(page.formatByID, uniquingKeysWith: { first, _ in first })
             return page.media
@@ -106,6 +118,7 @@ struct JellyfinBookTitles {
 
 struct JellyfinBookTitlesView: View {
     let scope: JellyfinBookSeries.Scope
+    let kind: JellyfinBookTitles.Kind
     let isCurrent: @MainActor () -> Bool
     let open: (MediaItem) -> Void
     @State private var snapshot: JellyfinBookTitles.Snapshot?
@@ -137,14 +150,26 @@ struct JellyfinBookTitlesView: View {
                 .task { await restoreTitleFocus(using: proxy) }
         }
         #else
-        titlesList
+        if kind == .favorites {
+            titlesList
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if isCurrent(), let snapshot, snapshot.choices.count > 1 {
+                        formatPicker(snapshot)
+                            .padding(.horizontal)
+                            .padding(.vertical, 8)
+                            .background(.bar)
+                    }
+                }
+        } else {
+            titlesList
+        }
         #endif
     }
 
     private var titlesList: some View {
         List {
             if !isCurrent() || failed {
-                ContentUnavailableView("Book Titles Unavailable", systemImage: "books.vertical")
+                ContentUnavailableView(kind.unavailable, systemImage: "books.vertical")
                 if isCurrent() {
                     Button("Try Again") {
                         failed = false
@@ -153,13 +178,13 @@ struct JellyfinBookTitlesView: View {
                 }
             } else if let snapshot {
                 #if os(iOS)
-                if snapshot.choices.count > 1 {
+                if kind == .titles, snapshot.choices.count > 1 {
                     formatPicker(snapshot)
                 }
                 #endif
                 let titles = snapshot.titles(for: selection)
                 if titles.isEmpty {
-                    ContentUnavailableView("No Titles", systemImage: "books.vertical")
+                    ContentUnavailableView(kind.empty, systemImage: "books.vertical")
                 }
                 ForEach(titles) { book in
                     Button {
@@ -171,17 +196,17 @@ struct JellyfinBookTitlesView: View {
                     } label: {
                         Label(book.name, systemImage: snapshot.formats[book.id] == .audiobooks ? "headphones" : "book")
                     }
-                    .accessibilityIdentifier("books.titles.item.\(book.id)")
+                    .accessibilityIdentifier("books.\(kind.rawValue).item.\(book.id)")
                     #if os(tvOS)
                     .id(book.id)
                     .focused($focus, equals: .title(book.id))
                     #endif
                 }
             } else {
-                ProgressView("Loading Titles")
+                ProgressView(kind.loading)
             }
         }
-        .navigationTitle("Titles")
+        .navigationTitle(kind.title)
         .task(id: retry) { await load() }
     }
 
@@ -196,14 +221,14 @@ struct JellyfinBookTitlesView: View {
             Label("Format", systemImage: "line.3.horizontal.decrease")
         }
         .accessibilityValue(Text(selection.title))
-        .accessibilityIdentifier("books.titles.format")
+        .accessibilityIdentifier("books.\(kind.rawValue).format")
         .focused($focus, equals: .format)
         #else
         Picker("Format", selection: $selection) {
             ForEach(snapshot.choices) { Text($0.title).tag($0) }
         }
         .pickerStyle(.segmented)
-        .accessibilityIdentifier("books.titles.format")
+        .accessibilityIdentifier("books.\(kind.rawValue).format")
         #endif
     }
 
@@ -224,7 +249,7 @@ struct JellyfinBookTitlesView: View {
     private func load() async {
         guard snapshot == nil, isCurrent() else { return }
         do {
-            let result = try await JellyfinBookTitles.snapshot(in: scope, whileCurrent: isCurrent)
+            let result = try await JellyfinBookTitles.snapshot(in: scope, kind: kind, whileCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent() else { return }
             snapshot = result
             #if os(tvOS)
