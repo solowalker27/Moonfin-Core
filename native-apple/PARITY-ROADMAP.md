@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**119 of 148 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**120 of 148 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 28 | 1 | 3 | 2 |
+| iPhone and shared playback | 29 | 0 | 3 | 2 |
 | iPhone and shared catalog | 38 | 0 | 3 | 1 |
 | iPhone and shared personal features | 6 | 0 | 2 | 1 |
 | Apple TV | 32 | 1 | 3 | 1 |
 | iPad | 11 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **119** | **2** | **19** | **8** |
+| **Total** | **120** | **1** | **19** | **8** |
 
-**Active work** covers verified iPhone Series Recordings edits and Apple TV Books format filtering. The next Jellyfin Calendar or Seerr workflow is being audited.
+**Active work** covers Apple TV Books format filtering. The next Jellyfin playback and Calendar or Seerr workflows are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -62,7 +62,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **In-player series recording readback** | iPhone Jellyfin confirms exact series edits in the live player and its Guide, refreshing current and next timer status on the same stream. |
 | Complete | **Moonbase download policy** | iPhone Jellyfin imports and publishes Mobile quality, Wi-Fi and storage limits for future transfers, with read-only recovery after an interrupted publish. |
 | Complete | **Saved Originals in manual episode changes** | Eligible iPhone Jellyfin episode navigation opens the exact saved Original. Play Queue from Server keeps the selected queue online. |
-| In progress | **Verified Series Recordings edits** | Confirm Jellyfin rule changes in iPhone Series Recordings and refresh the affected scheduled showings. |
+| Complete | **Verified Series Recordings edits** | iPhone Jellyfin Series Recordings confirms the changed rule and refreshes Scheduled before dismissing the editor. |
 | Planned | **Advanced downloads and DVR** | Finish remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
@@ -251,7 +251,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Optional iPhone left-side brightness swipe with an indicator and scoped restoration logic. Physical brightness verification remains open.
 - iPhone Jellyfin supports Recap, Preview and Commercial skip settings on eligible Direct Play episodes and can show Next Up after automatic Credits.
 - Next Up timing, Still Watching, Cinema Mode, playback speed and eligible queue editing.
-- Guide favorites, channel preview, Watch Live, recording scheduling and confirmed iPhone in-player series edits.
+- Guide favorites, channel preview, Watch Live, recording scheduling and confirmed iPhone series edits from playback and Series Recordings.
 - Growing-recording playback and completion on covered routes, including native Apple TV continuation.
 - iPhone Jellyfin supports matching saved Originals from Details, eligible manual episode changes and terminal Next Up, and Moonbase sync for future download quality, Wi-Fi and storage policy.
 - Optional Aether offline Matroska and M2TS support, with exact extracted picture subtitles where Jellyfin provides them.
