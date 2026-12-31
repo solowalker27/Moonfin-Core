@@ -321,13 +321,15 @@ final class NativePlayerSession {
             && navigationDuration != nil && !isLoading && !isFinished && prompt == nil
     }
 
-    #if os(iOS)
     var hasInstalledChapterlessJellyfinAlbumStream: Bool {
+        #if os(tvOS)
+        return offersChapterlessAlbumTransport && verifiedTVAlbumChapterRead && request.maxStreamingBitrate == nil
+        #else
         guard hasCanonicalAlbumNavigation, navigation.chapters.isEmpty, let stream,
               player.currentItem != nil, !player.isExternalPlaybackActive else { return false }
         return isExactJellyfinMusicDirectStream(stream)
+        #endif
     }
-    #endif
 
     #if os(tvOS)
     var usesExactTVAlbumEncoder: Bool {
@@ -498,6 +500,7 @@ final class NativePlayerSession {
     private let secondarySubtitleDefaults: UserDefaults?
     private let authorizesJellyfinSecondaryChoice: () -> Bool
     private let authorizesTVAlbumChapterRead: () -> Bool
+    private let requiresExactTVAlbumRadioStop: () -> Bool
 
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var server: PlaybackServer?
@@ -726,7 +729,8 @@ final class NativePlayerSession {
         episodeTrackSelection: PlaybackEpisodeTrackSelection? = nil,
         secondarySubtitleDefaults: UserDefaults? = nil,
         authorizesJellyfinSecondaryChoice: @escaping () -> Bool = { false },
-        authorizesTVAlbumChapterRead: @escaping () -> Bool = { false }
+        authorizesTVAlbumChapterRead: @escaping () -> Bool = { false },
+        requiresExactTVAlbumRadioStop: @escaping () -> Bool = { false }
     ) {
         self.request = request
         self.streamingQuality = request.isLive ? .automatic
@@ -737,6 +741,7 @@ final class NativePlayerSession {
         self.secondarySubtitleDefaults = secondarySubtitleDefaults
         self.authorizesJellyfinSecondaryChoice = authorizesJellyfinSecondaryChoice
         self.authorizesTVAlbumChapterRead = authorizesTVAlbumChapterRead
+        self.requiresExactTVAlbumRadioStop = requiresExactTVAlbumRadioStop
         self.startsPaused = startsPaused
         self.observesNextUp = observesNextUp
         self.canCarryJellyfinNextUpTracks = canCarryJellyfinNextUpTracks
@@ -2795,6 +2800,13 @@ final class NativePlayerSession {
     func confirmJellyfinStopForQueueSelection() async -> Bool {
         await retireJellyfinQueuePlayback() == .stopped
     }
+
+    #if os(tvOS)
+    func confirmJellyfinStopForAlbumRadioSelection() async -> Bool {
+        guard isExactJellyfinMusicDirectPlay else { return false }
+        return await retireJellyfinQueuePlayback(refusesStopRedirects: true) == .stopped
+    }
+    #endif
 
     #if os(iOS)
     func confirmJellyfinStopForSyncPlayRejoin(item: AVPlayerItem, playSessionID: String) async -> Bool {
@@ -5953,9 +5965,10 @@ final class NativePlayerSession {
         if startedReporting {
             let confirmsCappedEncoder = observesNextUp && request.maxStreamingBitrate != nil
                 && (finishedPlexNextUpFile != nil || finishedPlexNextUpSplitChild?.isCapped == true)
+            let confirmsTVRadioStop = finishedExactJellyfinMusicDirectPlay && requiresExactTVAlbumRadioStop()
             reportProgress(.stop, at: time, confirmsPlexEncoderRelease: confirmsCappedEncoder,
-                           requiresAcceptedJellyfinStop: finishedExactTVAlbumEncoder || finishedExactJellyfinEpisodeForOriginal,
-                           refusesJellyfinStopRedirects: finishedExactJellyfinEpisodeForOriginal,
+                           requiresAcceptedJellyfinStop: finishedExactTVAlbumEncoder || finishedExactJellyfinEpisodeForOriginal || confirmsTVRadioStop,
+                           refusesJellyfinStopRedirects: finishedExactJellyfinEpisodeForOriginal || confirmsTVRadioStop,
                            requiresAcceptedJellyfinEncoderRelease: finishedExactTVAlbumEncoder
                                || finishedJellyfinEmbeddedTracks != nil || finishedJellyfinHLSAudio != nil)
         } else if let server, let stream {

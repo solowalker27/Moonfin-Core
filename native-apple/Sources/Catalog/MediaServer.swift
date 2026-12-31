@@ -985,7 +985,7 @@ private struct JellyfinArtistTrackPage: Decodable {
     }
 }
 #endif
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 extension MediaServer {
     @MainActor
     func jellyfinAlbumRadioTracks(seedID: String, excluding itemIDs: Set<String>,

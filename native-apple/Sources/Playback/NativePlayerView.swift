@@ -194,7 +194,8 @@ struct NativePlayerView: View {
     }
 
     private var allowsReplayAfterCompletion: Bool {
-        holdsTrackAfterSleep || ((!session.finishedExactTVAlbumEncoder || allowsFinishedTVEncodedAlbumReplay)
+        guard !blocksQueueReplay else { return false }
+        return holdsTrackAfterSleep || ((!session.finishedExactTVAlbumEncoder || allowsFinishedTVEncodedAlbumReplay)
             && (!session.finishedExactJellyfinMusicDirectPlay || (albumRepeat?.wrappedValue ?? .off) == .off))
     }
 
@@ -458,6 +459,7 @@ struct NativePlayerView: View {
     let albumSleepTimer: Binding<MusicSleepTimer.Option>?
     let holdsTrackAfterSleep: Bool
     let allowsFinishedTVEncodedAlbumReplay: Bool
+    let blocksQueueReplay: Bool
     let albumTransport: AlbumTransport?
 
     struct AlbumTransport {
@@ -523,6 +525,8 @@ struct NativePlayerView: View {
         albumSleepTimer: Binding<MusicSleepTimer.Option>? = nil,
         holdsTrackAfterSleep: Bool = false,
         allowsFinishedTVEncodedAlbumReplay: Bool = false,
+        blocksQueueReplay: Bool = false,
+        requiresExactTVAlbumRadioStop: @escaping () -> Bool = { false },
         albumTransport: AlbumTransport? = nil
     ) {
         #if os(tvOS)
@@ -550,7 +554,7 @@ struct NativePlayerView: View {
                 #else
                 false
                 #endif
-            }
+            }, requiresExactTVAlbumRadioStop: requiresExactTVAlbumRadioStop
         ))
         self.onFinish = onFinish
         self.onNextUpPreview = onNextUpPreview
@@ -595,6 +599,7 @@ struct NativePlayerView: View {
         self.albumSleepTimer = albumSleepTimer
         self.holdsTrackAfterSleep = holdsTrackAfterSleep
         self.allowsFinishedTVEncodedAlbumReplay = allowsFinishedTVEncodedAlbumReplay
+        self.blocksQueueReplay = blocksQueueReplay
         self.albumTransport = albumTransport
     }
 

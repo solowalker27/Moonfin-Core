@@ -1071,7 +1071,8 @@ struct PlaybackServer {
         // Jellyfin also releases a tuner when a stop report includes its ID.
         // Leave that release to the explicit close so shared viewers stay connected.
         #if os(tvOS)
-        let requiresExactResponse = event == .stop && requiresAcceptedJellyfinStop && isCanonicalTVAlbumEncoder(stream)
+        let requiresExactResponse = event == .stop
+            && (refusesJellyfinStopRedirects || (requiresAcceptedJellyfinStop && isCanonicalTVAlbumEncoder(stream)))
         #else
         let requiresExactResponse = event == .stop && refusesJellyfinStopRedirects
         #endif
