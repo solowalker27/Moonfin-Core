@@ -5863,7 +5863,7 @@ final class NativePlayerSession {
         #elseif os(iOS)
         finishedExactJellyfinMusicDirectPlay = trigger == .playbackEnd && startedReporting
             && offersChapterlessAlbumTransport && !player.isExternalPlaybackActive
-        finishedExactJellyfinEpisodeForOriginal = naturalPlaybackEnd && startedReporting
+        finishedExactJellyfinEpisodeForOriginal = (naturalPlaybackEnd || trigger == .creditsNextUp) && startedReporting
             && isExactJellyfinDownloadedEpisodePredecessor && canUseDownloadedJellyfinNextUp()
         #endif
         isFinished = true

@@ -15,11 +15,13 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 import time
 from urllib.parse import urlencode, urlsplit
+from zipfile import ZipFile
 
 
 SCRIPTS = Path(__file__).resolve().parent
 DOWNLOAD = run_path(SCRIPTS / "run-download-edition-fixture.py")
 BOOT = run_path(SCRIPTS / "run-live-jellyfin-dvr.py")["initialize_server"]
+SEGMENTS = run_path(SCRIPTS / "run-live-jellyfin-tvos-intro.py")
 RUN = DOWNLOAD["run"]
 SHOW = "Moonfin Signal Routes"
 TITLES = "The Red Beacon", "The Green Relay", "The Blue Shore"
@@ -27,25 +29,31 @@ SEED = "MoonfinNativeTests/OfflineDownloadEditionTests/testSeedStockOriginalsFor
 SCREEN = "MoonfinNativeUITests/OfflineDownloadEditionUITests/testStockEpisodeDetailsUsesTheOriginalAndKeepsTheOnlineSeriesQueue"
 NEXT_UP_SCREEN = "MoonfinNativeUITests/OfflineDownloadEditionUITests/testStockTerminalNextUpSelectsTheExactSavedOriginalAfterStop"
 MANUAL_SCREEN = "MoonfinNativeUITests/OfflineDownloadEditionUITests/testStockManualEpisodeQueueUsesExactSavedOriginalAndCanStreamTheQueue"
+CREDITS_SCREEN = "MoonfinNativeUITests/OfflineDownloadEditionUITests/testStockEarlyCreditsNextUpUsesTheExactSavedOriginal"
 EDIT = b"0 9 0\n"
+OPENING_EDIT = b"0 6 0\n"
+CREDITS_START, CREDITS_END, ORIGINAL_LENGTH = 4, 36, 65
 
 
-def author(media, *, next_up, manual=False):
+def author(media, *, next_up, manual=False, credits=False):
     series = media / SHOW
     season = series / "Season 01"
     edits = season / "edl"
     edits.mkdir(parents=True)
     (series / "tvshow.nfo").write_text(f"<tvshow><title>{SHOW}</title><year>2025</year></tvshow>\n")
     clips = []
+    first_duration = ORIGINAL_LENGTH if credits else 48 if manual else 24
     for index, (title, color, frequency, duration) in enumerate(zip(
-            TITLES, ("red", "green", "blue"), (410, 620, 830), (48 if manual else 24, 45, 45)), start=1):
+            TITLES, ("red", "green", "blue"), (410, 620, 830), (first_duration, 45, 45)), start=1):
         stem = season / f"{SHOW} S01E{index:02}"
         clip = stem.with_suffix(".mp4")
         chapters = []
-        if manual:
+        if manual or (credits and index == 1):
             metadata = media.parent / f"chapters-{index}.txt"
-            metadata.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=20000\ntitle=Opening\n"
-                                f"[CHAPTER]\nTIMEBASE=1/1000\nSTART=20000\nEND={duration * 1000}\ntitle=Main Scene\n")
+            marks = ([("Cold Open", 0, CREDITS_START), ("Credits", CREDITS_START, CREDITS_END),
+                      ("Final Scene", CREDITS_END, duration)] if credits
+                     else [("Opening", 0, 20), ("Main Scene", 20, duration)])
+            SEGMENTS["write_marker_chapters"](metadata, marks)
             chapters = ["-f", "ffmetadata", "-i", str(metadata), "-map", "0:v", "-map", "1:a", "-map_chapters", "2"]
         RUN("ffmpeg", "-hide_banner", "-loglevel", "error",
             "-f", "lavfi", "-i", f"color={color}:duration={duration}:size=320x180:rate=24",
@@ -54,15 +62,16 @@ def author(media, *, next_up, manual=False):
             "-c:a", "aac", "-movflags", "+faststart", str(clip))
         stem.with_suffix(".nfo").write_text(
             f"<episodedetails><title>{title}</title><season>1</season><episode>{index}</episode></episodedetails>\n")
-        if manual and index == 2:
+        if (manual or credits) and index == 2:
             cue_start = "00:00:00,000"
         else:
             cue_start = "00:00:01,000" if next_up and index == 2 else "00:00:09,000"
-        stem.with_suffix(".fr.srt").write_text(f"1\n{cue_start} --> 00:00:23,000\nCaption for {title}\n")
+        cue_end = f"00:01:{duration - 1 - 60:02d},000" if credits and index == 1 else "00:00:23,000"
+        stem.with_suffix(".fr.srt").write_text(f"1\n{cue_start} --> {cue_end}\nCaption for {title}\n")
         clips.append(clip)
     target = edits / f"{clips[1].stem}.edl"
-    if manual:
-        (edits / f"{clips[0].stem}.edl").write_bytes(EDIT)
+    if manual or credits:
+        (edits / f"{clips[0].stem}.edl").write_bytes(OPENING_EDIT if credits else EDIT)
         return clips, target
     if next_up:
         return clips, target
@@ -70,7 +79,7 @@ def author(media, *, next_up, manual=False):
     return clips, edits / f"{clips[0].stem}.edl"
 
 
-def exact_catalog(admin, viewer, owner, clips, *, next_up, manual=False):
+def exact_catalog(admin, viewer, owner, clips, *, next_up, manual=False, credits=False):
     admin.add_library("Episode Originals", "tvshows", "/media")
     admin.request("/Library/Refresh", "POST")
     series_query = urlencode({"Recursive": "true", "IncludeItemTypes": "Series"})
@@ -110,8 +119,9 @@ def exact_catalog(admin, viewer, owner, clips, *, next_up, manual=False):
             raise RuntimeError("The stock Original content differed from the exact authored bytes.")
         digests.append(hashlib.sha256(original).hexdigest())
         edited = f"/Plugins/Edl/ByItem/{identity}?{query}"
-        if index == (1 if manual else 2) and not next_up:
-            if viewer.request(edited) != EDIT:
+        expected_edit = (OPENING_EDIT if credits else EDIT) if index == (1 if manual or credits else 2) and not next_up else None
+        if expected_edit is not None:
+            if viewer.request(edited) != expected_edit:
                 raise RuntimeError("The stock EDL did not contain the exact authored edit.")
         else:
             try:
@@ -126,7 +136,35 @@ def exact_catalog(admin, viewer, owner, clips, *, next_up, manual=False):
     return episode_ids, captions, digests
 
 
+def exact_credits(admin, viewer, episode):
+    task, = [entry for entry in admin.request("/ScheduledTasks") if entry["Name"] == "Media Segment Scan"]
+    admin.request(f"/ScheduledTasks/Running/{task['Id']}", "POST")
+    for _ in range(40):
+        segments = viewer.request(f"/MediaSegments/{episode}")["Items"]
+        markers = [segment for segment in segments if segment["Type"] == "Outro"]
+        if markers:
+            marker, = markers
+            assert marker["ItemId"] == episode
+            assert (marker["StartTicks"], marker["EndTicks"]) == (CREDITS_START * 10_000_000, CREDITS_END * 10_000_000)
+            print(f"Stock Chapter Segments verified the exact {CREDITS_START}–{CREDITS_END}s Credits and {ORIGINAL_LENGTH}s Original.", flush=True)
+            return marker
+        time.sleep(1)
+    raise RuntimeError("Stock Chapter Segments did not publish the authored Credits and post-credits tail.")
+
+
 class EpisodeRelay(DOWNLOAD["LocalFirstRelay"]):
+    def event(self, target, details):
+        if self.server.credits:
+            parts = target.path.strip("/").split("/")
+            if self.command == "GET" and len(parts) == 2 and parts[0] == "MediaSegments":
+                return {"kind": "segments", "item": parts[1], "source": parts[1]}
+            if self.command == "POST" and parts[0] == "UserPlayedItems":
+                return {"kind": "watched", "item": parts[-1], "source": parts[-1]}
+            if (self.command == "GET" and len(parts) == 6 and parts[0] == "Videos"
+                    and parts[3] == "Subtitles" and parts[4].isdigit()):
+                return {"kind": "subtitle", "item": parts[1], "source": parts[2], "subtitleIndex": int(parts[4])}
+        return super().event(target, details)
+
     def dispatch(self):
         target = urlsplit(self.path)
         route = target.path
@@ -146,12 +184,15 @@ class EpisodeRelay(DOWNLOAD["LocalFirstRelay"]):
                     return self.status(503)
             self.rfile = BytesIO(body)
         if route not in ("/fixture/local-episode", "/fixture/local-episode/edit",
-                         "/fixture/local-episode/accept", "/fixture/local-episode/refuse"):
+                         "/fixture/local-episode/clear-edit", "/fixture/local-episode/accept", "/fixture/local-episode/refuse"):
             return super().dispatch()
         if self.headers.get("X-Moonfin-Fixture-Key") != self.server.control_key:
             return self.status(404)
         if route.endswith("/edit") and self.command == "POST":
             self.server.authored_edl.write_bytes(EDIT)
+            return self.status(204)
+        if route.endswith("/clear-edit") and self.command == "POST" and self.server.credits:
+            self.server.authored_edl.unlink(missing_ok=True)
             return self.status(204)
         if route.endswith(("/accept", "/refuse")) and self.command == "POST" and self.server.stop_item is not None:
             with self.server.lock:
@@ -190,16 +231,17 @@ def verify_saved(device, account, identities, digests, *, saved_index, sibling_i
             raise RuntimeError("The saved file does not equal its exact stock Original.")
 
 
-def signed_flow(options, admin, user, owner, password, identities, captions, digests, edit):
+def signed_flow(options, admin, user, owner, password, identities, captions, digests, edit, marker=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), EpisodeRelay) as relay:
         relay.stock_port = urlsplit(admin.address).port
         relay.lock = Lock()
         relay.release_stop = Event()
         relay.hold_edl = Event()
-        saved_index = 1 if options.next_up or options.manual else 0
-        sibling_index = 0 if options.manual else 2
+        saved_index = 1 if options.next_up or options.manual or options.credits else 0
+        sibling_index = 0 if options.manual or options.credits else 2
         relay.edl_item = identities[saved_index]
-        relay.stop_item = identities[0] if options.next_up or options.manual else None
+        relay.stop_item = identities[0] if options.next_up or options.manual or options.credits else None
+        relay.credits = options.credits
         relay.authored_edl = edit
         relay.control_key = secrets.token_urlsafe(24)
         relay.device = options.device
@@ -213,10 +255,15 @@ def signed_flow(options, admin, user, owner, password, identities, captions, dig
             "NEXT_EPISODE": identities[1], "NEXT_TITLE": TITLES[1],
             "SAVED_LATER": identities[2], "SAVED_LATER_TITLE": TITLES[2],
         }.items()}
-        if options.next_up or options.manual:
+        if options.next_up or options.manual or options.credits:
             environment["MOONFIN_EDITION_DOWNLOADED_ITEM"] = identities[saved_index]
-        if options.manual:
+        if options.manual or options.credits:
             environment["MOONFIN_EDITION_SAVED_SIBLING"] = identities[sibling_index]
+        if options.credits:
+            environment["MOONFIN_EDITION_CREDITS"] = json.dumps({
+                "end": marker["EndTicks"], "duration": ORIGINAL_LENGTH * 10_000_000,
+                "predecessorCaption": captions[0]["DisplayTitle"],
+            })
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
         try:
@@ -224,7 +271,10 @@ def signed_flow(options, admin, user, owner, password, identities, captions, dig
             DOWNLOAD["run_hosted_test"](options.device, xctestrun, options.seed_result.resolve(), environment, SEED)
             verify_saved(options.device, relay.download_account, identities, digests, saved_index=saved_index, sibling_index=sibling_index)
             runner = os.environ | {f"TEST_RUNNER_{key}": value for key, value in environment.items()}
-            selector = MANUAL_SCREEN if options.manual else NEXT_UP_SCREEN if options.next_up else SCREEN
+            if options.credits:
+                selector = CREDITS_SCREEN
+            else:
+                selector = MANUAL_SCREEN if options.manual else NEXT_UP_SCREEN if options.next_up else SCREEN
             RUN("xcodebuild", "test-without-building", "-xctestrun", str(xctestrun), "-destination", f"id={options.device}",
                 "-parallel-testing-enabled", "NO", f"-only-testing:{selector}",
                 "-resultBundlePath", str(options.result.resolve()),
@@ -234,9 +284,11 @@ def signed_flow(options, admin, user, owner, password, identities, captions, dig
             relay.release_stop.set()
             relay.shutdown()
             thread.join()
-            options.receipt.write_text(json.dumps({"episodes": identities, "originalSHA256": digests,
-                                                   "siblingCaptionIndex": captions[0]["Index"], **relay.receipt},
-                                                  indent=2) + "\n")
+            receipt = {"episodes": identities, "originalSHA256": digests,
+                       "siblingCaptionIndex": captions[0]["Index"], **relay.receipt}
+            if marker is not None:
+                receipt["credits"] = marker
+            options.receipt.write_text(json.dumps(receipt, indent=2) + "\n")
 
 
 def main():
@@ -251,7 +303,11 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--next-up", action="store_true", help="Start online and resolve the immediate saved terminal successor")
     modes.add_argument("--manual", action="store_true", help="Resolve an exact saved episode during manual queue transport")
+    modes.add_argument("--credits", action="store_true", help="Resolve the immediate saved Original from early Credits Next Up")
+    parser.add_argument("--chapter-segments", type=Path, help="Official Chapter Segments Provider 5 archive for early Credits")
     options = parser.parse_args()
+    if options.credits != (options.chapter_segments is not None):
+        parser.error("The Credits workflow requires the Chapter Segments archive.")
     if not options.probe and any(value is None for value in (
             options.device, options.xctestrun, options.seed_result, options.result, options.receipt)):
         parser.error("Signed verification requires --device, --xctestrun, --seed-result, --result and --receipt.")
@@ -262,9 +318,16 @@ def main():
         plugin = config / "plugins" / "edl"
         plugin.mkdir(parents=True)
         shutil.copyfile(options.edl_plugin, plugin / "Jellyfin.Plugin.Edl.dll")
-        clips, edit = author(media, next_up=options.next_up, manual=options.manual)
-        label = ("iphone-episode-manual-original" if options.manual else "iphone-local-first-next-up" if options.next_up
-                 else "iphone-local-first-episode")
+        if options.credits:
+            assert hashlib.sha256(options.chapter_segments.read_bytes()).hexdigest() == SEGMENTS["CHAPTER_SHA256"]
+            directory = config / "plugins" / "chapter-segments"
+            directory.mkdir()
+            with SEGMENTS["ZipFile"](options.chapter_segments) as archive:
+                for name in ("Jellyfin.Plugin.ChapterSegments.dll", "meta.json"):
+                    (directory / name).write_bytes(archive.read(name))
+        clips, edit = author(media, next_up=options.next_up, manual=options.manual, credits=options.credits)
+        label = ("iphone-credits-local-original" if options.credits else "iphone-episode-manual-original" if options.manual
+                 else "iphone-local-first-next-up" if options.next_up else "iphone-local-first-episode")
         container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
                         "--label", f"org.moonfin.fixture={label}",
                         "--mount", f"type=bind,source={config},target=/config",
@@ -277,12 +340,14 @@ def main():
             BOOT(admin, secrets.token_urlsafe(18))
             user = "local-first-episode-viewer"
             viewer, owner, password = DOWNLOAD["ordinary_downloader"](admin, user)
-            identities, captions, digests = exact_catalog(admin, viewer, owner, clips, next_up=options.next_up, manual=options.manual)
+            identities, captions, digests = exact_catalog(admin, viewer, owner, clips, next_up=options.next_up,
+                                                         manual=options.manual, credits=options.credits)
+            marker = exact_credits(admin, viewer, identities[0]) if options.credits else None
             version = viewer.request("/System/Info/Public")["Version"]
             print(f"Stock Jellyfin {version} verified three ordered canonical MP4 Originals with distinct exact bytes, "
                   "same-index sibling captions, and the expected initial exact EDL state.", flush=True)
             if not options.probe:
-                signed_flow(options, admin, user, owner, password, identities, captions, digests, edit)
+                signed_flow(options, admin, user, owner, password, identities, captions, digests, edit, marker)
         finally:
             RUN("docker", "stop", container, capture=True)
 

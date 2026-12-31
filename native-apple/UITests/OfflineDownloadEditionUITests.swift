@@ -442,6 +442,310 @@ final class OfflineDownloadEditionUITests: XCTestCase {
         XCTAssertEqual(Set(final.savedItems), [saved, later])
     }
 
+    @MainActor
+    func testStockEarlyCreditsNextUpUsesTheExactSavedOriginal() async throws {
+        struct Credits: Decodable {
+            let end: Int64
+            let duration: Int64
+            let predecessorCaption: String
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let kind: String
+                let item: String
+                let source: String
+                let session: String?
+                let method: String?
+                let status: Int?
+                let ticks: Int64?
+                let paused: Bool?
+                let subtitleIndex: Int?
+            }
+            let savedItems: [String]
+            let bookmark: Int64?
+            let completed: Bool
+            let transport: [Event]
+        }
+
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_EDITION_LOCAL_KEY"],
+              let creditsData = environment["MOONFIN_EDITION_CREDITS"]?.data(using: .utf8) else {
+            throw XCTSkip("Run with the disposable stock iPhone Credits Next Up Original fixture.")
+        }
+        let credits = try JSONDecoder().decode(Credits.self, from: creditsData)
+        let first = try XCTUnwrap(environment["MOONFIN_EDITION_ITEM"])
+        let firstTitle = try XCTUnwrap(environment["MOONFIN_EDITION_TITLE"])
+        let saved = try XCTUnwrap(environment["MOONFIN_EDITION_DOWNLOADED_ITEM"])
+        let nextTitle = try XCTUnwrap(environment["MOONFIN_EDITION_NEXT_TITLE"])
+        let later = try XCTUnwrap(environment["MOONFIN_EDITION_SAVED_LATER"])
+        let laterTitle = try XCTUnwrap(environment["MOONFIN_EDITION_SAVED_LATER_TITLE"])
+        let caption = try XCTUnwrap(environment["MOONFIN_EDITION_LOCAL_TEXT"].flatMap(Int.init))
+        let captionTitle = try XCTUnwrap(environment["MOONFIN_EDITION_LOCAL_TEXT_TITLE"])
+        XCTAssertEqual(saved, environment["MOONFIN_EDITION_NEXT_EPISODE"])
+        XCTAssertEqual(credits.end, 360_000_000)
+        XCTAssertEqual(credits.duration, 650_000_000)
+
+        continueAfterFailure = false
+        func request(_ action: String? = nil) async throws -> Data {
+            let path = action.map { "fixture/local-episode/\($0)" } ?? "fixture/local-episode"
+            var request = URLRequest(url: url.appending(path: path))
+            request.httpMethod = action == nil ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, action == nil ? 200 : 204)
+            return data
+        }
+        func state(_ message: String = "", until predicate: (Receipt) -> Bool = { _ in true }) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(24)
+            repeat {
+                let receipt = try JSONDecoder().decode(Receipt.self, from: await request())
+                if predicate(receipt) { return receipt }
+                try await Task.sleep(for: .milliseconds(150))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Receipt?, message)
+        }
+        func events(_ receipt: Receipt, after count: Int = 0) -> [Receipt.Event] {
+            Array(receipt.transport.filter { $0.kind != "bookmark" }.dropFirst(count))
+        }
+
+        let app = try openEditionViewer(address: address, environment: environment, additionalArguments: [
+            "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0",
+            "-autoplayNextEpisode", "YES", "-playback.nextUpDisplay", "extended", "-playback.nextUpTimeout", "12000",
+            "-replace_skip_outro_with_next_up", "YES", "-siloMediaSegmentActions", "intro:askToSkip,outro:skip"
+        ])
+        defer { app.terminate() }
+        let seeded = try await state()
+        XCTAssertEqual(Set(seeded.savedItems), [first, saved])
+        let seedReads = events(seeded)
+        XCTAssertEqual(seedReads.count, 2)
+        XCTAssertEqual(Set(seedReads.map(\.item)), [first, saved])
+        XCTAssertTrue(seedReads.allSatisfy {
+            $0.kind == "subtitle" && $0.item == $0.source && $0.status == 200 && $0.subtitleIndex == caption
+        })
+        XCTAssertEqual(seeded.bookmark, 130_000_000)
+
+        selectTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        tap(search, in: app)
+        search.typeText(firstTitle)
+        tap(app.buttons["catalog.item.\(first)"].firstMatch, in: app)
+        let fullDetails = app.buttons["detail.quickLook.fullDetails"].firstMatch
+        if fullDetails.waitForExistence(timeout: 2) { tap(fullDetails, in: app) }
+
+        let play = app.buttons["detail.play"].firstMatch
+        let next = app.buttons["playback.next-up.play"].firstMatch
+        let countdown = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60))
+        func reveal(_ control: XCUIElement) {
+            if !control.isHittable { picture.tap() }
+            tap(control, in: app)
+        }
+        func closePlayer() {
+            tap(app.revealPlayerCloseControl(), in: app)
+            XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func beginPredecessor(forceServer: Bool) {
+            for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+            if forceServer {
+                XCTAssertTrue(play.isHittable, app.debugDescription)
+                play.press(forDuration: 0.8)
+                let bypass = app.buttons["detail.playFromServer"].firstMatch
+                XCTAssertTrue(bypass.waitForExistence(timeout: 6))
+                XCTAssertEqual(bypass.label, "Play Queue from Server")
+                tap(bypass, in: app)
+            } else {
+                tap(play, in: app)
+            }
+        }
+        func finishEarlyCredits(after count: Int, allowsCountdown: Bool = false, forceServer: Bool = false) async throws -> Receipt.Event {
+            beginPredecessor(forceServer: forceServer)
+            let offered = try await state("The stock original must land on its playable post-Credits tail.") {
+                let phase = events($0, after: count)
+                return phase.contains { $0.kind == "progress" && $0.item == first && $0.ticks == credits.end && $0.status == 204 }
+                    && phase.contains { $0.kind == "segments" && $0.item == first && $0.status == 200 }
+            }
+            let beforeStop = events(offered, after: count)
+            let started = try XCTUnwrap(beforeStop.first { $0.kind == "start" })
+            let session = try XCTUnwrap(started.session)
+            XCTAssertEqual(started.item, first)
+            XCTAssertEqual(started.source, first)
+            XCTAssertEqual(started.method, "DirectPlay")
+            XCTAssertEqual(started.ticks, 60_000_000)
+            XCTAssertEqual(started.status, 204)
+            XCTAssertFalse(beforeStop.contains { $0.item == saved || $0.kind.hasPrefix("stop") })
+            let openingEDL = events(offered).filter { $0.kind == "edl" && $0.item == first && $0.source == first }
+            XCTAssertEqual(openingEDL.first?.status, 200)
+            XCTAssertTrue(beforeStop.contains {
+                $0.kind == "edl" && $0.item == first && $0.source == first && ($0.status == 200 || $0.status == 304)
+            })
+            XCTAssertTrue(next.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(next.label.contains(nextTitle), next.label)
+            XCTAssertFalse(app.staticTexts[laterTitle].exists)
+            if allowsCountdown {
+                XCTAssertTrue(countdown.exists, app.debugDescription)
+                let capture = XCTAttachment(screenshot: app.screenshot())
+                capture.name = "Credits countdown for the immediate exact saved Episode"
+                capture.lifetime = .keepAlways
+                add(capture)
+            } else {
+                tap(next, in: app)
+            }
+            let held = try await state("The exact predecessor Stop must be held before any successor access.") {
+                events($0, after: count).contains { $0.kind == "stop-held" && $0.session == session }
+            }
+            let phase = events(held, after: count)
+            let pending = try XCTUnwrap(phase.first { $0.kind == "stop-held" })
+            XCTAssertEqual(phase.filter { ["negotiate", "start", "stop-held"].contains($0.kind) }.map(\.kind),
+                           ["negotiate", "start", "stop-held"])
+            XCTAssertEqual(pending.source, first)
+            XCTAssertEqual(pending.ticks, credits.duration)
+            XCTAssertEqual(pending.method, "DirectPlay")
+            XCTAssertEqual(pending.session, session)
+            XCTAssertTrue(phase.allSatisfy { $0.item == first })
+            return pending
+        }
+        func pauseLocalAndVerifyCue() throws {
+            let native = app.buttons.matching(NSPredicate(format: "identifier == %@", "Play/Pause")).firstMatch
+            if !native.isHittable { picture.tap() }
+            XCTAssertTrue(native.waitForExistence(timeout: 6), app.debugDescription)
+            let frame = native.frame
+            let viewport = app.frame
+            XCTAssertTrue(viewport.contains(CGPoint(x: frame.midX, y: frame.midY)))
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - viewport.minX, dy: frame.midY - viewport.minY)).tap()
+            reveal(app.buttons["playback.timeline.open"].firstMatch)
+            let elapsed = app.staticTexts["playback.timeline.elapsed"].firstMatch
+            XCTAssertTrue(elapsed.waitForExistence(timeout: 6), app.debugDescription)
+            let seconds = elapsed.label.split(separator: ":").compactMap { Int($0) }.reduce(0) { $0 * 60 + $1 }
+            XCTAssertTrue((0...8).contains(seconds), "Credits Next Up should start the saved Original at zero: \(elapsed.label)")
+            tap(app.buttons["Done"].firstMatch, in: app)
+            reveal(app.buttons["playback.externalSubtitles"].firstMatch)
+            let localCaption = app.buttons["playback.captions.primary.external.\(caption)"].firstMatch
+            tap(localCaption.exists ? localCaption : app.buttons[captionTitle].firstMatch, in: app)
+            let cue = app.staticTexts["playback.subtitleText"].firstMatch
+            XCTAssertTrue(cue.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(cue.label, "Caption for \(nextTitle)")
+            let photo = app.screenshot()
+            let recognition = VNRecognizeTextRequest()
+            try VNImageRequestHandler(data: photo.pngRepresentation).perform([recognition])
+            let words = recognition.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ") ?? ""
+            XCTAssertTrue(words.localizedCaseInsensitiveContains("Caption for \(nextTitle)"), words)
+            let evidence = XCTAttachment(screenshot: photo)
+            evidence.name = "The saved Credits successor displays its exact Original caption"
+            evidence.lifetime = .keepAlways
+            add(evidence)
+        }
+
+        let refused = try await finishEarlyCredits(after: seedReads.count)
+        _ = try await request("refuse")
+        let failure = app.alerts["Playback Unavailable"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(failure.staticTexts["Jellyfin couldn’t confirm that the previous episode stopped."].exists)
+        tap(failure.buttons["Close Player"].firstMatch, in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        let expectedRefusal = try await state()
+        var previous = events(expectedRefusal).count
+        let refusedPhase = events(expectedRefusal, after: seedReads.count)
+        XCTAssertEqual(refusedPhase.filter { $0.kind == "stop" }.map(\.status), [503])
+        XCTAssertEqual(refusedPhase.last?.session, refused.session)
+        XCTAssertTrue(refusedPhase.allSatisfy { $0.item == first })
+        XCTAssertEqual(expectedRefusal.bookmark, 130_000_000)
+        XCTAssertFalse(expectedRefusal.completed)
+
+        for usesCountdown in [false, true] {
+            let held = try await finishEarlyCredits(after: previous, allowsCountdown: usesCountdown)
+            _ = try await request("accept")
+            let opened = try await state("An accepted early Next Up must check the exact saved Original's EDL.") {
+                events($0, after: previous).contains { $0.kind == "edl" && $0.item == saved && $0.status == 404 }
+            }
+            let phase = events(opened, after: previous)
+            let accepted = try XCTUnwrap(phase.firstIndex { $0.kind == "stop" && $0.session == held.session })
+            let checked = try XCTUnwrap(phase.firstIndex { $0.kind == "edl" && $0.item == saved })
+            XCTAssertLessThan(accepted, checked)
+            XCTAssertEqual(phase[accepted].status, 204)
+            XCTAssertEqual(phase[checked].source, saved)
+            try pauseLocalAndVerifyCue()
+            closePlayer()
+            let closed = try await state("The exact local Original saves a new near-zero bookmark.") {
+                guard let bookmark = $0.bookmark else { return false }
+                return bookmark > 0 && bookmark < 90_000_000
+            }
+            let localPhase = events(closed, after: previous)
+            XCTAssertEqual(localPhase.filter { $0.item == saved }.map(\.kind), ["edl"])
+            XCTAssertEqual(localPhase.filter { $0.kind == "stop" }.map(\.status), [204])
+            XCTAssertFalse(localPhase.contains { $0.item == later })
+            XCTAssertEqual(Set(closed.savedItems), [first, saved])
+            XCTAssertFalse(closed.completed)
+            previous = events(closed).count
+        }
+
+        func verifyStreamedSuccessor(after count: Int, from original: Receipt.Event, ticks: Int64,
+                                     needsExactCaption: Bool = false) async throws -> Receipt {
+            let started = try await state("The existing server fallback must play the authorized immediate Episode.") {
+                let phase = events($0, after: count)
+                return phase.contains { $0.kind == "start" && $0.item == saved && $0.status == 204 }
+                    && phase.contains { $0.kind == "media" && $0.item == saved && $0.status == 206 }
+                    && (!needsExactCaption || phase.contains { $0.kind == "subtitle" && $0.item == saved && $0.status == 200 })
+            }
+            let phase = events(started, after: count)
+            let start = try XCTUnwrap(phase.first { $0.kind == "start" && $0.item == saved })
+            let session = try XCTUnwrap(start.session)
+            XCTAssertNotEqual(session, original.session)
+            XCTAssertEqual(start.source, saved)
+            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertEqual(start.ticks, ticks)
+            let oldStop = try XCTUnwrap(phase.firstIndex { $0.kind == "stop" && $0.session == original.session && $0.status == 204 })
+            let firstSuccessor = try XCTUnwrap(phase.firstIndex { $0.item == saved })
+            XCTAssertLessThan(oldStop, firstSuccessor)
+            if needsExactCaption {
+                let subtitle = try XCTUnwrap(phase.first { $0.kind == "subtitle" && $0.item == saved })
+                XCTAssertEqual(subtitle.source, saved)
+                XCTAssertEqual(subtitle.subtitleIndex, caption)
+                let visible = app.staticTexts["playback.subtitleText"].firstMatch
+                XCTAssertTrue(visible.waitForExistence(timeout: 6))
+                XCTAssertEqual(visible.label, "Caption for \(nextTitle)")
+            }
+            closePlayer()
+            let finished = try await state("Close must stop only the currently streamed successor.") {
+                $0.transport.contains { $0.kind == "stop" && $0.session == session && $0.status == 204 }
+            }
+            let entirePhase = events(finished, after: count)
+            XCTAssertEqual(entirePhase.filter { $0.kind == "stop" }.compactMap(\.session),
+                           [try XCTUnwrap(original.session), session])
+            XCTAssertFalse(entirePhase.contains { $0.item == later })
+            return finished
+        }
+
+        let override = try await finishEarlyCredits(after: previous, forceServer: true)
+        _ = try await request("accept")
+        let keptServer = try await verifyStreamedSuccessor(after: previous, from: override, ticks: 0)
+        previous = events(keptServer).count
+
+        _ = try await request("edit")
+        let edited = try await finishEarlyCredits(after: previous)
+        _ = try await request("accept")
+        let followedEdit = try await verifyStreamedSuccessor(after: previous, from: edited, ticks: 90_000_000)
+        let edits = events(followedEdit, after: previous).filter { $0.item == saved && $0.kind == "edl" }
+        XCTAssertTrue(edits.contains { $0.source == saved && $0.status == 200 })
+        XCTAssertEqual(Set(followedEdit.savedItems), [first, saved])
+        previous = events(followedEdit).count
+        _ = try await request("clear-edit")
+
+        let detailsSubtitles = app.buttons["detail.subtitles"].firstMatch
+        for _ in 0..<5 where !detailsSubtitles.isHittable { app.swipeUp() }
+        tap(detailsSubtitles, in: app)
+        let picker = app.navigationBars["Subtitle Track"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 6))
+        tap(app.buttons[credits.predecessorCaption].firstMatch, in: app)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 6))
+        XCTAssertEqual(detailsSubtitles.value as? String, credits.predecessorCaption)
+        let explicit = try await finishEarlyCredits(after: previous)
+        _ = try await request("accept")
+        let keptTrack = try await verifyStreamedSuccessor(after: previous, from: explicit, ticks: 0, needsExactCaption: true)
+        XCTAssertEqual(Set(keptTrack.savedItems), [first, saved])
+    }
+
     // The pinned local-first resolver looks up a download without replacing the original queue.
     @MainActor
     func testStockEpisodeDetailsUsesTheOriginalAndKeepsTheOnlineSeriesQueue() async throws {
