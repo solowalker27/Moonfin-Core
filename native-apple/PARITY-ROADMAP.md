@@ -2,7 +2,7 @@
 
 ## Progress at a glance
 
-**135 of 165 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**136 of 165 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
@@ -10,12 +10,12 @@
 | iPhone and shared catalog | 42 | 1 | 3 | 1 |
 | iPhone and shared personal features | 6 | 0 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
-| iPad | 13 | 1 | 3 | 2 |
+| iPad | 14 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **135** | **3** | **19** | **8** |
+| **Total** | **136** | **2** | **19** | **8** |
 
-**Active work** covers iPhone caption outlines and shadows, Seerr issue reporting from local Details, and iPad Settings categories.
+**Active work** covers iPhone caption outlines and shadows and Seerr issue reporting from local Details. The next dedicated iPad layout or accessibility workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -205,8 +205,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Saved show playback and season management** | iPad plays the exact next unwatched local episode from a saved season and removes only the selected season and captions after confirmation. |
 | Complete | **Adaptive Series and Episode Quick Look** | iPad Jellyfin Search retains the exact Series or Episode, query and selection as Quick Look changes between sheet and drawer. |
 | Complete | **Larger text in the iPad Guide** | The standalone Jellyfin Guide scales its rail, rows and time headers with Dynamic Type while retaining exact airings, filters and Details return. |
-| In progress | **Settings category navigation on iPad** | Use a native sidebar or picker alongside existing Settings and preserve the selected category through width changes and Search Back. |
-| Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish additional Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
+| Complete | **Settings category navigation on iPad** | iPad Jellyfin Settings adapts its native category list or picker and preserves the category through width changes, leaf Details and Search Back. |
+| Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish remaining Settings and sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Needs verification | **Search keyboard Back** | Confirm hardware Escape reaches the active iPad Quick Look or Details layer, then verify one-layer Back with the same query and result. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
 | Needs verification | **Tablet playback on hardware** | Verify rotation, same-title close, native controls, Picture in Picture, AirPlay, protected transport, transfers and receiver behavior. |
@@ -313,7 +313,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 ### Platform, personal and provider foundations
 
 - Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs. Apple TV Home opens the exact saved-account chooser.
-- iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes.
+- iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes. iPad Jellyfin Settings uses adaptive native categories.
 - iPad launches on iOS 27. Calendar, Movie, Series and Episode Quick Look, Appearance, Guide and saved episodes retain their state across rotation. The standalone Guide scales with Dynamic Type, and Downloads supports local season queues and scoped removal.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links. Jellyfin screensaver Preview respects exact genre exclusions selected with Siri.
 - Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync. iPhone and Apple TV group authorized issues by series or optional folders and filter Titles by format. Apple TV shows viewer progress and exact Siri return.
