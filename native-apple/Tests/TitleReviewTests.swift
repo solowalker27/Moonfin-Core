@@ -3,6 +3,42 @@ import XCTest
 @testable import MoonfinNative
 
 final class TitleReviewTests: XCTestCase {
+    #if os(iOS)
+    func testJellyfinDetailsSectionsKeepViewerRolesAndCapabilityIndependent() throws {
+        let actor = MediaItem.Person(id: "actor", name: "Actor", role: "Character", type: "Actor", primaryImageTag: nil)
+        let guest = MediaItem.Person(id: "guest", name: "Guest", role: "Guest Role", type: "GuestStar", primaryImageTag: nil)
+        let director = MediaItem.Person(id: "director", name: "Director", role: nil, type: "Director", primaryImageTag: nil)
+        let writer = MediaItem.Person(id: "writer", name: "Writer", role: nil, type: "Writer", primaryImageTag: nil)
+        let other = MediaItem.Person(id: "composer", name: "Composer", role: nil, type: "Composer", primaryImageTag: nil)
+        let people = [actor, guest, director, writer, other]
+        var settings = JellyfinDetailSections.Preferences()
+        XCTAssertTrue(JellyfinDetailSections.Section.allCases.allSatisfy { settings.visibility(accountID: "viewer").shows($0) })
+        settings.setVisible(false, section: .cast, accountID: "viewer")
+        settings.setVisible(false, section: .reviews, accountID: "viewer")
+        let restored = JellyfinDetailSections.Preferences(data: settings.data)
+        let own = restored.visibility(accountID: "viewer")
+        let peer = restored.visibility(accountID: "peer")
+        XCTAssertEqual(own.people(people).map(\.id), ["director", "writer", "composer"])
+        XCTAssertFalse(own.shows(.reviews))
+        XCTAssertTrue(own.shows(.crew))
+        XCTAssertEqual(peer.people(people).map(\.id), people.map(\.id))
+        XCTAssertTrue(peer.shows(.reviews))
+
+        settings.setVisible(true, section: .cast, accountID: "viewer")
+        settings.setVisible(false, section: .crew, accountID: "viewer")
+        XCTAssertEqual(settings.visibility(accountID: "viewer").people(people).map(\.id), ["actor", "guest", "composer"])
+        for (body, supported) in [
+            (#"{"tmdbReviewsSupported":true}"#, true),
+            (#"{"TmdbReviewsSupported":true}"#, true),
+            (#"{"tmdbReviewsSupported":false}"#, false),
+            (#"{"tmdbDetailsSupported":true}"#, false),
+        ] {
+            let capability = try JSONDecoder().decode(TitleReviewCapability.self, from: Data(body.utf8))
+            XCTAssertEqual(capability.supportsReviews, supported)
+        }
+    }
+    #endif
+
     // test/data/repositories/tmdb_reviews_test.dart
     func testDecodesTheReviewFieldsThePluginProvides() throws {
         let result = try reviews("""

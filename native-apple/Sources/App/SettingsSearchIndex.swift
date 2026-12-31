@@ -4,7 +4,7 @@ enum SettingsSearchIndex {
     enum Route: String {
         case account, profilePIN, quickConnect, serverPassword, serverMessages, certificate, remoteControl, moonbaseAddress
         case administration, family, calendar, libraryCollectionGrouping
-        case appearance, personalRating, appTheme, themeStore, homeRows, mediaBar, mediaBarSources, detailStyle, screensaver, topShelf
+        case appearance, personalRating, appTheme, themeStore, homeRows, mediaBar, mediaBarSources, detailStyle, detailSections, screensaver, topShelf
         case downloads, playback, videoTimeline, musicPlaybackTime, cinemaMode, skipBack, skipSegments, subtitles, edl, nextUpTimeout, nextAirDate, watchParties, syncPlay, about
         case secondarySubtitles, subtitleDownloadLanguages, replaceCreditsWithNextUp, skipAutoHide, playerZoomMode, clickpadSeeking, playerButtons
 
@@ -21,7 +21,7 @@ enum SettingsSearchIndex {
             case .libraryCollectionGrouping: "rectangle.stack"
             case .calendar: "calendar"
             case .appearance, .personalRating, .appTheme, .themeStore, .detailStyle: "paintpalette"
-            case .homeRows, .mediaBar, .mediaBarSources: "rectangle.grid.1x2"
+            case .homeRows, .mediaBar, .mediaBarSources, .detailSections: "rectangle.grid.1x2"
             case .screensaver: "rectangle.on.rectangle"
             case .topShelf: "tv"
             case .downloads: "arrow.down.circle"
@@ -43,7 +43,7 @@ enum SettingsSearchIndex {
     struct Scope {
         enum Platform { case mobile, tv }
         enum Feature: Hashable {
-            case administration, serverMessages, certificate, moonbaseAddress, calendar, screensaver, libraryCollectionGrouping
+            case administration, serverMessages, certificate, moonbaseAddress, calendar, screensaver, libraryCollectionGrouping, detailSections
             case watchParties, syncPlay, nextUp, nextAirDate, replaceCreditsWithNextUp, skipAutoHide
         }
 
@@ -72,6 +72,7 @@ enum SettingsSearchIndex {
             case .family: return demo || kind != nil
             case .libraryCollectionGrouping:
                 return kind == .jellyfin && !demo && verified.contains(.libraryCollectionGrouping)
+            case .detailSections: return kind == .jellyfin && !demo && verified.contains(.detailSections)
             case .calendar: return kind != nil && verified.contains(.calendar)
             case .screensaver: return verified.contains(.screensaver)
             case .topShelf, .playerZoomMode, .clickpadSeeking: return platform == .tv && kind == .jellyfin && !demo
@@ -159,6 +160,8 @@ enum SettingsSearchIndex {
         .init("media-bar-sources", "Media Bar Sources", .mediaBarSources, ["Appearance", "Media Bar"], keywords: "home featured libraries lists"),
         .init("top-shelf", "Top Shelf", .topShelf, ["Apple TV Home Screen"], keywords: "latest media app banner launcher"),
         .init("detail-style", "Detail Style", .detailStyle, ["Appearance"], keywords: "title layout quick look"),
+        .init("detail-sections", "Details Sections", .detailSections, ["Appearance"],
+              keywords: "title detail sections visibility cast directors writers studios extras similar reviews"),
         .init("personal-rating", "Personal Rating Style", .personalRating, ["Appearance"], keywords: "stars thumbs", anchor: "personal-rating"),
         .init("screensaver", "Screensaver", .screensaver, ["Appearance"], keywords: "idle background reduce motion stationary accessibility"),
         .init("downloads", "Download Settings", .downloads, ["Downloads"], keywords: "offline data files smart episodes"),

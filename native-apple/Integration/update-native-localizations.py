@@ -15,6 +15,8 @@ LITERALS = re.compile(
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
 TRANSLATION_KEYS = {
+    "Details Sections": "detailSections",
+    "Directors and Writers": "detailSectionCrew",
     "Treat Book Folders as Series": "bookFoldersAsSeries",
     "Playback Information": "playbackInformation",
     "Player Buttons": "osdButtons",

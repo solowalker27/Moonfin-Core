@@ -33,7 +33,11 @@ struct MediaDetailView: View {
     @State private var trailers: [MediaItem] = []
     @State private var checkedTrailersFor: String?
     @State private var discoveredTrailer: (TrailerLookup, TrailerChoice)?
-    @State private var reviews: [TitleReview] = []
+    @State private var loadedReviews: (lookup: ReviewLookup, reviews: [TitleReview])?
+    #if os(iOS)
+    @AppStorage(JellyfinDetailSections.Preferences.storageKey) private var detailSectionsData = Data()
+    @State private var verifiedReviewTitle: (viewer: JellyfinDetailSections.Viewer, item: MediaItem)?
+    #endif
     @State private var mediaSourceID: String?
     @State private var trackSelection = PlaybackTrackSelection()
     @State private var message: String?
@@ -420,9 +424,82 @@ struct MediaDetailView: View {
         return scope.session
     }
 
-    private var reviewQuery: TitleReviewQuery? {
-        guard !kidsModePolicy.enabled, let server = catalog.server, server.session.kind != .plex else { return nil }
-        return TitleReviewQuery(item: current, language: locale.identifier(.bcp47))
+    private struct ReviewLookup: Equatable {
+        let session: ServerSession
+        let query: TitleReviewQuery
+        var verifiedRevision: UUID?
+    }
+
+    #if os(iOS)
+    private var detailSectionsViewer: JellyfinDetailSections.Viewer? {
+        guard ["Movie", "Series"].contains(item.type), current.id == item.id, current.type == item.type else { return nil }
+        return .init(accounts: accounts, session: catalog.server?.session, restricted: kidsModePolicy.enabled)
+    }
+
+    private var detailSectionsVisibility: JellyfinDetailSections.Visibility {
+        guard let viewer = detailSectionsViewer else { return .all }
+        return JellyfinDetailSections.Preferences(data: detailSectionsData).visibility(accountID: viewer.session.accountID)
+    }
+    #endif
+
+    private var visibleCredits: [MediaItem.Person] {
+        let credits = current.people ?? []
+        #if os(iOS)
+        return detailSectionsVisibility.people(credits)
+        #else
+        return credits
+        #endif
+    }
+
+    private var peopleSectionLabel: Text? {
+        #if os(iOS)
+        let setting = detailSectionsVisibility
+        if !setting.shows(.cast), setting.shows(.crew) { return Text("Directors and Writers") }
+        if setting.shows(.cast), !setting.shows(.crew) { return Text("Cast") }
+        #endif
+        return nil
+    }
+
+    private var visibleStudioItems: [MediaItem] {
+        #if os(iOS)
+        if !detailSectionsVisibility.shows(.studios) { return [] }
+        #endif
+        return studioItems
+    }
+
+    private var visibleExtras: [MediaItem] {
+        #if os(iOS)
+        if !detailSectionsVisibility.shows(.extras) { return [] }
+        #endif
+        return extras
+    }
+
+    private var visibleRelated: [MediaItem] {
+        #if os(iOS)
+        if !detailSectionsVisibility.shows(.moreLikeThis) { return [] }
+        #endif
+        return related
+    }
+
+    private var reviewLookup: ReviewLookup? {
+        guard !kidsModePolicy.enabled, let session = catalog.server?.session, session.kind != .plex else { return nil }
+        let language = locale.identifier(.bcp47)
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone && session.kind == .jellyfin {
+            guard detailSectionsVisibility.shows(.reviews), let viewer = detailSectionsViewer,
+                  let verifiedReviewTitle, verifiedReviewTitle.viewer == viewer,
+                  verifiedReviewTitle.item.id == current.id, verifiedReviewTitle.item.type == current.type,
+                  let query = TitleReviewQuery(item: verifiedReviewTitle.item, language: language) else { return nil }
+            return ReviewLookup(session: session, query: query, verifiedRevision: viewer.revision)
+        }
+        #endif
+        guard let query = TitleReviewQuery(item: current, language: language) else { return nil }
+        return ReviewLookup(session: session, query: query)
+    }
+
+    private var reviews: [TitleReview] {
+        guard let reviewLookup, loadedReviews?.lookup == reviewLookup else { return [] }
+        return loadedReviews?.reviews ?? []
     }
 
     var body: some View {
@@ -550,15 +627,19 @@ struct MediaDetailView: View {
                   !Task.isCancelled, plexArtworkScope == scope else { return }
             confirmedPlexArtwork = scope
         }
-        .task(id: reviewQuery) {
-            reviews = []
-            guard let reviewQuery, let server = catalog.server else { return }
-            let result = try? await TitleReviewClient(server: server).reviews(reviewQuery)
-            if !Task.isCancelled { reviews = result ?? [] }
+        .task(id: reviewLookup) { [lookup = reviewLookup] in
+            guard let lookup, reviewLookup == lookup else { return }
+            loadedReviews = nil
+            let client = TitleReviewClient(server: MediaServer(session: lookup.session))
+            if lookup.verifiedRevision != nil {
+                guard await client.supportsJellyfinReviews(), !Task.isCancelled, reviewLookup == lookup else { return }
+            }
+            let result = try? await client.reviews(lookup.query)
+            if !Task.isCancelled, reviewLookup == lookup { loadedReviews = (lookup, result ?? []) }
         }
         .sheet(item: $spotlightSection, onDismiss: spotlightDismissed) { section in
             NativeSpotlightSectionSheet(section: section, close: { spotlightSection = nil },
-                                        content: spotlightContent(section))
+                                        content: spotlightContent(section), titleOverride: section == .cast ? peopleSectionLabel : nil)
                 #if os(iOS) || os(tvOS)
                 .sheet(item: episodePlaylistBinding(inSpotlight: true), onDismiss: episodePlaylistDismissed,
                        content: episodePlaylistPicker)
@@ -1001,8 +1082,8 @@ struct MediaDetailView: View {
         if current.hasChildren { return true }
         guard !kidsModePolicy.enabled else { return false }
         return current.overview?.isEmpty == false || canChooseVersion || premiereSourceDetails != nil
-            || !trailers.isEmpty || !linkedTrailers.isEmpty || !extras.isEmpty || !related.isEmpty || !reviews.isEmpty
-            || current.people?.isEmpty == false || !studioItems.isEmpty
+            || !trailers.isEmpty || !linkedTrailers.isEmpty || !visibleExtras.isEmpty || !visibleRelated.isEmpty || !reviews.isEmpty
+            || !visibleCredits.isEmpty || !visibleStudioItems.isEmpty
     }
 
     private var modernDetail: some View {
@@ -1046,12 +1127,13 @@ struct MediaDetailView: View {
                         let artworkItem = items?.first ?? current
                         let count: Int? = switch section {
                         case .reviews: reviews.count
-                        case .studios: studioItems.count
+                        case .studios: visibleStudioItems.count
                         case .chapters: titleChapters.count
                         default: items?.count
                         }
                         NativeSpotlightCard(section: section,
-                            artwork: MediaArtwork(catalog: catalog, item: artworkItem, wide: true), count: count) {
+                            artwork: MediaArtwork(catalog: catalog, item: artworkItem, wide: true), count: count,
+                            titleOverride: section == .cast ? peopleSectionLabel : nil) {
                             lastSpotlightCard = section
                             spotlightSection = section
                         }
@@ -1089,7 +1171,7 @@ struct MediaDetailView: View {
                     spotlightSection = nil
                 }
             } else if section == .studios {
-                TitleStudioLinks(studios: studioItems) { selected in
+                TitleStudioLinks(studios: visibleStudioItems) { selected in
                     spotlightDestination = selected
                     spotlightSection = nil
                 }
@@ -1103,10 +1185,10 @@ struct MediaDetailView: View {
         switch section {
         case .items, .seasons: children
         case .episodes where current.type == "Season": children.map(withSeasonContext)
-        case .cast: castItems(current.people ?? [])
+        case .cast: castItems(visibleCredits)
         case .trailers: trailers
-        case .extras: extras
-        case .related: related
+        case .extras: visibleExtras
+        case .related: visibleRelated
         default: nil
         }
     }
@@ -1174,7 +1256,7 @@ struct MediaDetailView: View {
                 }
                 .padding(.horizontal, CatalogLayout.inset)
                 if current.hasChildren { childSection }
-                if !kidsModePolicy.enabled, let people = current.people, !people.isEmpty { personShelf(people) }
+                if !kidsModePolicy.enabled, !visibleCredits.isEmpty { personShelf(visibleCredits) }
             }
             .padding(.bottom, CatalogLayout.inset)
         }
@@ -1237,12 +1319,12 @@ struct MediaDetailView: View {
         if current.type == "Season" && !children.isEmpty || current.type == "Episode" && current.seriesID != nil {
             sections.insert(.episodes)
         }
-        if current.people?.isEmpty == false { sections.insert(.cast) }
-        if !studioItems.isEmpty { sections.insert(.studios) }
+        if !visibleCredits.isEmpty { sections.insert(.cast) }
+        if !visibleStudioItems.isEmpty { sections.insert(.studios) }
         if !titleChapters.isEmpty { sections.insert(.chapters) }
         if !trailers.isEmpty && linkedTrailers.isEmpty { sections.insert(.trailers) }
-        if !extras.isEmpty { sections.insert(.extras) }
-        if !related.isEmpty { sections.insert(.related) }
+        if !visibleExtras.isEmpty { sections.insert(.extras) }
+        if !visibleRelated.isEmpty { sections.insert(.related) }
         if !reviews.isEmpty { sections.insert(.reviews) }
         if !metadata.isEmpty || current.mediaSources?.isEmpty == false || current.communityRating != nil {
             sections.insert(.details)
@@ -1254,7 +1336,7 @@ struct MediaDetailView: View {
     @ViewBuilder private var titleTabs: some View {
         if !visibleTitleSections.isEmpty {
             NativeTitleSectionTabs(sections: visibleTitleSections, selection: titleSectionSelection.resolved(in: visibleTitleSections),
-                inset: CatalogLayout.inset, select: { titleSectionSelection.select($0) })
+                inset: CatalogLayout.inset, peopleTitle: peopleSectionLabel, select: { titleSectionSelection.select($0) })
         }
     }
 
@@ -1268,13 +1350,12 @@ struct MediaDetailView: View {
             .padding(.horizontal, CatalogLayout.inset)
         case .items, .seasons: childSection
         case .episodes: titleEpisodes
-        case .cast:
-            if let people = current.people { personShelf(people) }
-        case .studios: TitleStudioLinks(studios: studioItems, open: open)
+        case .cast: personShelf(visibleCredits)
+        case .studios: TitleStudioLinks(studios: visibleStudioItems, open: open)
         case .chapters: chapterLinks(play: playChapter)
         case .trailers: shelf("Trailers", items: trailers, wide: true)
-        case .extras: shelf("Extras", items: extras, wide: true)
-        case .related: shelf("More Like This", items: related)
+        case .extras: shelf("Extras", items: visibleExtras, wide: true)
+        case .related: shelf("More Like This", items: visibleRelated)
         case .reviews: TitleReviewsShelf(reviews: reviews)
         case .details: titleFacts
         case nil: EmptyView()
@@ -1309,7 +1390,7 @@ struct MediaDetailView: View {
             if let name = source.name, !name.isEmpty { return name }
             return source.container?.uppercased()
         }
-        let studios = detailStyle == .frost ? studioItems.map(\.name) : []
+        let studios = detailStyle == .frost ? visibleStudioItems.map(\.name) : []
         return VStack(alignment: .leading, spacing: 10) {
             if !metadata.isEmpty { Text(metadata) }
             if !studios.isEmpty {
@@ -1503,13 +1584,13 @@ struct MediaDetailView: View {
             }
             if detailStyle != .minimalist,
                detailStyle != .stage || !["Series", "Season", "Episode"].contains(current.type),
-               !studioItems.isEmpty {
-                TitleStudioLinks(studios: studioItems, showsHeading: true, open: open)
+               !visibleStudioItems.isEmpty {
+                TitleStudioLinks(studios: visibleStudioItems, showsHeading: true, open: open)
             }
             if !trailers.isEmpty && linkedTrailers.isEmpty { shelf("Trailers", items: trailers, wide: true) }
-            if !extras.isEmpty { shelf("Extras", items: extras, wide: true) }
-            if let people = current.people, !people.isEmpty { personShelf(people) }
-            if !related.isEmpty { shelf("More Like This", items: related) }
+            if !visibleExtras.isEmpty { shelf("Extras", items: visibleExtras, wide: true) }
+            if !visibleCredits.isEmpty { personShelf(visibleCredits) }
+            if !visibleRelated.isEmpty { shelf("More Like This", items: visibleRelated) }
             if !reviews.isEmpty { TitleReviewsShelf(reviews: reviews) }
         }
     }
@@ -3249,7 +3330,19 @@ struct MediaDetailView: View {
     }
 
     private func personShelf(_ people: [MediaItem.Person]) -> some View {
-        shelf("Cast and Crew", items: castItems(people))
+        let heading: String
+        #if os(iOS)
+        if !detailSectionsVisibility.shows(.cast) && detailSectionsVisibility.shows(.crew) {
+            heading = String(localized: "Directors and Writers")
+        } else if detailSectionsVisibility.shows(.cast) && !detailSectionsVisibility.shows(.crew) {
+            heading = String(localized: "Cast")
+        } else {
+            heading = "Cast and Crew"
+        }
+        #else
+        heading = "Cast and Crew"
+        #endif
+        return shelf(heading, items: castItems(people))
     }
 
     private func castItems(_ people: [MediaItem.Person]) -> [MediaItem] {
@@ -3575,6 +3668,9 @@ struct MediaDetailView: View {
         guard !usesJellyfinPersonFilmography else { return }
         let collectionScope = genreCollectionScope
         guard kidsModePolicy.allows(item), collectionScope.map(authorizesGenreCollection) ?? true else { return }
+        #if os(iOS)
+        let reviewViewer = detailSectionsViewer
+        #endif
         checkedTrailersFor = nil
         let showChildren = item.hasChildren
         loadingChildren = showChildren
@@ -3595,6 +3691,11 @@ struct MediaDetailView: View {
             loaded.seasonContextID = item.seasonContextID
             loaded.seasonContextNumber = item.seasonContextNumber
             fetched = loaded
+            #if os(iOS)
+            if let reviewViewer, reviewViewer == detailSectionsViewer, loaded.id == item.id, loaded.type == item.type {
+                verifiedReviewTitle = (reviewViewer, loaded)
+            }
+            #endif
             let accountID = catalog.server?.session.accountID ?? "demo"
             if homePlaybackIntent?.take(authorized: loaded, accountID: accountID, policy: kidsModePolicy) == true {
                 startPrimaryPlayback()

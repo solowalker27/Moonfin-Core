@@ -106,8 +106,32 @@ struct TitleReviewsResponse: Decodable {
     }
 }
 
+struct TitleReviewCapability: Decodable {
+    let supportsReviews: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case tmdbReviewsSupported
+        case capitalized = "TmdbReviewsSupported"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        supportsReviews = (try? values.decode(Bool.self, forKey: .tmdbReviewsSupported))
+            ?? (try? values.decode(Bool.self, forKey: .capitalized)) ?? false
+    }
+}
+
 struct TitleReviewClient {
     let server: MediaServer
+
+    func supportsJellyfinReviews() async -> Bool {
+        guard server.session.kind == .jellyfin, !server.session.token.isEmpty,
+              var request = try? server.request(path: ["Moonfin", "Ping"]) else { return false }
+        request.timeoutInterval = 10
+        guard let payload = try? await server.send(request), !Task.isCancelled,
+              let capability = try? JSONDecoder().decode(TitleReviewCapability.self, from: payload) else { return false }
+        return capability.supportsReviews
+    }
 
     func request(_ query: TitleReviewQuery) throws -> URLRequest {
         guard server.session.kind != .plex, !server.session.token.isEmpty else { throw MediaServerError.invalidURL }

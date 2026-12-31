@@ -65,13 +65,14 @@ struct NativeTitleSectionTabs: View {
     let sections: [NativeTitleSection]
     let selection: NativeTitleSection?
     let inset: CGFloat
+    var peopleTitle: Text? = nil
     let select: (NativeTitleSection) -> Void
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(sections) { section in
-                    Button { select(section) } label: { section.title }
+                    Button { select(section) } label: { section == .cast ? peopleTitle ?? section.title : section.title }
                         .buttonStyle(.bordered)
                         .tint(section == selection ? .accentColor : nil)
                         .accessibilityAddTraits(section == selection ? .isSelected : [])
