@@ -33,6 +33,9 @@ struct MoonfinSettingsView: View {
     @AppStorage(PlaybackPauseDescriptionPreferences.storageKey) private var pauseDescriptionData = Data()
     @AppStorage(LibraryCollectionGroupingDefaults.storageKey) private var collectionGroupingDefaultData = Data()
     #if os(iOS)
+    @AppStorage(JellyfinBookSeries.Preferences.storageKey) private var bookSeriesPreferencesData = Data()
+    #endif
+    #if os(iOS)
     @AppStorage(PlaybackControlsLockPreferences.storageKey) private var controlsLockData = Data()
     @AppStorage(IPhonePlaybackBrightnessPreferences.storageKey) private var brightnessSwipeData = Data()
     @AppStorage(IPhoneBrightnessIndicatorSide.storageKey) private var brightnessIndicatorSide = IPhoneBrightnessIndicatorSide.swipeSide
@@ -552,6 +555,20 @@ struct MoonfinSettingsView: View {
             } footer: {
                 Text("Use View Options to override this default in a movie or TV show library.")
             }
+            #if os(iOS)
+            Section {
+                Toggle("Treat Book Folders as Series", isOn: Binding(get: {
+                    JellyfinBookSeries.Preferences(data: bookSeriesPreferencesData).usesFolders(accountID: viewer.accountID)
+                }, set: { enabled in
+                    guard offersLibraryCollectionGrouping, accounts.active == viewer,
+                          accounts.activeProfileRevision == revision else { return }
+                    var preferences = JellyfinBookSeries.Preferences(data: bookSeriesPreferencesData)
+                    preferences.setUsesFolders(enabled, accountID: viewer.accountID)
+                    bookSeriesPreferencesData = preferences.data
+                }))
+                .accessibilityIdentifier("settings.library.book-folders-as-series")
+            }
+            #endif
         }
     }
 

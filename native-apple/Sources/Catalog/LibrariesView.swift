@@ -1101,6 +1101,18 @@ struct LibraryItemsView: View {
         return alphabetApplies && options.showsAlphabet && activeSearch == nil
     }
 
+    #if os(iOS)
+    private var bookSeriesScope: JellyfinBookSeries.Scope? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, genre == nil, studio == nil, initialFilter == .all,
+              let accounts, !kidsModePolicy.enabled, !accounts.kidsMode.isEnabled,
+              let viewer = catalog.server?.session, viewer.kind == .jellyfin, accounts.active == viewer,
+              let library, library.type == "CollectionFolder", library.collectionType == "books", !library.id.isEmpty,
+              catalog.libraries.contains(where: { $0.id == library.id && $0.type == "CollectionFolder" && $0.collectionType == "books" })
+        else { return nil }
+        return JellyfinBookSeries.Scope(viewer: viewer, revision: accounts.activeProfileRevision, libraryID: library.id)
+    }
+    #endif
+
     private var typedLibraryGenreScope: GenreScope? {
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
@@ -1251,6 +1263,9 @@ struct LibraryItemsView: View {
         .navigationTitle(title)
         #if os(iOS)
         .toolbar { browseActions }
+        .navigationDestination(for: JellyfinBookSeries.Scope.self) { scope in
+            JellyfinBookSeriesView(scope: scope, isCurrent: { bookSeriesScope == scope }, open: open)
+        }
         #endif
         .navigationDestination(isPresented: Binding(get: { genreCollection != nil }, set: { if !$0 { closeGenreCollection() } })) {
             if let selection = genreCollection, let genreCollectionDestination, groupsTypedGenreCollections,
@@ -1372,6 +1387,14 @@ struct LibraryItemsView: View {
     }
 
     @ViewBuilder private var browseActions: some View {
+        #if os(iOS)
+        if let bookSeriesScope {
+            NavigationLink(value: bookSeriesScope) {
+                Label("Series", systemImage: "books.vertical")
+            }
+            .accessibilityIdentifier("catalog.library.books-series")
+        }
+        #endif
         #if os(tvOS)
         if let genreLibraryScopeMenu {
             genreLibraryScopeMenu.focused($browseFocus, equals: .genreLibraryScope)

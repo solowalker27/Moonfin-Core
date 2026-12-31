@@ -51,6 +51,53 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
         XCTAssertEqual(PersonFilmographySortPreferences(data: Data([0xff])).order(for: owner), .alphabetical)
     }
 
+    #if os(iOS)
+    func testJellyfinBookSeriesUsesAuthorizedFoldersAndOrdersExactMembers() throws {
+        func book(_ id: String, _ name: String, parent: String, series: String, number: Int? = nil) -> MediaItem {
+            MediaItem(id: id, name: name, type: "Book", indexNumber: number, seriesName: series, parentID: parent)
+        }
+        let root = MediaItem(id: "physical-root", name: "Books", type: "Folder", parentID: "outside-root")
+        let harbor = MediaItem(id: "harbor", name: "Harbor Cases", type: "Folder", parentID: root.id)
+        let nested = MediaItem(id: "nested", name: "Footnotes", type: "Folder", parentID: harbor.id)
+        let books = [
+            book("later", "Alpha Later", parent: root.id, series: " Paper Skies ", number: 10),
+            book("first", "Zulu First", parent: root.id, series: "Paper Skies", number: 2),
+            book("afterword", "A Afterword", parent: root.id, series: "Paper Skies"),
+            book("harbor-later", "Alpha Harbor", parent: harbor.id, series: "Harbor West", number: 10),
+            book("harbor-first", "Zulu Harbor", parent: harbor.id, series: "Harbor East", number: 2),
+            book("footnote", "Footnote", parent: nested.id, series: "Notes"),
+            MediaItem(id: "not-a-book", name: "Same Named Movie", type: "Movie", seriesName: "Paper Skies"),
+        ]
+        let metadata = JellyfinBookSeries.groups(books: books, folders: nil)
+        XCTAssertEqual(metadata.map(\.id), [.metadata("Paper Skies")])
+        XCTAssertEqual(metadata.first?.books.map(\.id), ["first", "later", "afterword"])
+
+        let organized = JellyfinBookSeries.groups(books: books, folders: [root, harbor, nested])
+        XCTAssertEqual(organized.map(\.id), [.folder("harbor"), .metadata("Paper Skies")])
+        XCTAssertEqual(organized.first?.books.map(\.id), ["harbor-first", "harbor-later"])
+        XCTAssertEqual(JellyfinBookSeries.groups(books: books, folders: [harbor]).map(\.id), metadata.map(\.id))
+
+        var preference = JellyfinBookSeries.Preferences()
+        XCTAssertFalse(preference.usesFolders(accountID: "viewer"))
+        preference.setUsesFolders(true, accountID: "viewer")
+        let restored = JellyfinBookSeries.Preferences(data: preference.data)
+        XCTAssertTrue(restored.usesFolders(accountID: "viewer"))
+        XCTAssertFalse(restored.usesFolders(accountID: "peer"))
+
+        var pages = JellyfinBookSeries.Pages(kinds: ["Book"])
+        try pages.append(MediaPage(items: [books[0]], total: 2))
+        XCTAssertEqual(pages.offset, 1)
+        XCTAssertFalse(pages.isComplete)
+        XCTAssertThrowsError(try pages.append(MediaPage(items: [], total: 2)))
+        XCTAssertThrowsError(try pages.append(MediaPage(items: [books[0]], total: 2)))
+        XCTAssertThrowsError(try pages.append(MediaPage(items: [books[1]], total: 3)))
+        XCTAssertThrowsError(try pages.append(MediaPage(items: [books.last!], total: 2)))
+        try pages.append(MediaPage(items: [books[1]], total: 2))
+        XCTAssertTrue(pages.isComplete)
+        XCTAssertEqual(pages.items.map(\.id), ["later", "first"])
+    }
+    #endif
+
     func testCollectionDefaultMigratesLegacyChoicesAndKeepsExplicitOverrides() throws {
         let movies = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "movies", genreID: nil)
         let series = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "series", genreID: nil)

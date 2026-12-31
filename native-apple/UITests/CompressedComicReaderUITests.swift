@@ -3,6 +3,133 @@ import XCTest
 #if os(iOS)
 final class CompressedComicReaderUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinBooksSeriesAndAuthorizedFolderGrouping() async throws {
+        let data = ProcessInfo.processInfo.environment
+        let keyPrefix = "MOONFIN_JELLYFIN_BOOK_SERIES_"
+        guard let address = data[keyPrefix + "URL"], let url = URL(string: address), url.host == "127.0.0.1",
+              let username = data[keyPrefix + "USER"], let password = data[keyPrefix + "PASSWORD"],
+              let token = data[keyPrefix + "KEY"], let stockData = data[keyPrefix + "STOCK"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the signed iPhone stock Books Series fixture.")
+        }
+        struct Stock: Decodable {
+            let library: String
+            let paper: [String]
+            let harbor: [String]
+            let footnotes: [String]
+            let loose: String
+            let denied: String
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: stockData)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+        func member(_ id: String) -> XCUIElement { app.buttons["books.series.member.\(id)"].firstMatch }
+        func goBack(from title: String) { tap(app.navigationBars[title].buttons.firstMatch, in: app) }
+        func selectTab(_ name: String, destination: String) {
+            let tab = app.tabBars.buttons[name].firstMatch
+            let home = app.tabBars.buttons["Home"].firstMatch
+            for _ in 0..<5 where !tab.isHittable {
+                if (home.value as? String)?.contains("Collapsed") == true { home.tap() }
+                else { app.swipeDown() }
+            }
+            XCTAssertTrue(tab.isHittable, app.debugDescription)
+            tab.tap()
+            XCTAssertTrue(app.navigationBars[destination].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        let openSeries = app.buttons["catalog.library.books-series"].firstMatch
+        let seriesBar = app.navigationBars["Series"].firstMatch
+        let harbor = app.staticTexts["Harbor Cases"].firstMatch
+        let paper = app.staticTexts["Paper Skies"].firstMatch
+        let folderSetting = app.switches["settings.library.book-folders-as-series"].firstMatch
+        let unavailable = app.staticTexts["Book Folders Unavailable"].firstMatch
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15))
+        let passwordSheet = app.sheets["Save Password?"].firstMatch
+        let notNow = passwordSheet.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 3) {
+            notNow.tap()
+            XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+        selectTab("Libraries", destination: "Libraries")
+        tap(element("catalog.library.\(stock.library)"), in: app)
+        tap(openSeries, in: app)
+        XCTAssertTrue(seriesBar.waitForExistence(timeout: 8))
+        XCTAssertTrue(paper.waitForExistence(timeout: 8))
+        XCTAssertFalse(harbor.exists || member(stock.denied).exists || member(stock.loose).exists)
+        let ordered = stock.paper.map(member)
+        XCTAssertTrue(ordered.allSatisfy(\.exists), app.debugDescription)
+        XCTAssertLessThan(ordered[0].frame.minY, ordered[1].frame.minY)
+        XCTAssertLessThan(ordered[1].frame.minY, ordered[2].frame.minY)
+        tap(ordered[0], in: app)
+        XCTAssertTrue(app.staticTexts["Zulu Metadata Chapter"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["bookReader.open"].waitForExistence(timeout: 8))
+        tap(app.navigationBars.buttons.firstMatch, in: app)
+        XCTAssertTrue(seriesBar.waitForExistence(timeout: 8))
+        XCTAssertTrue(ordered[0].exists && paper.exists)
+        goBack(from: "Series")
+        XCTAssertTrue(openSeries.waitForExistence(timeout: 8))
+
+        selectTab("Settings", destination: "Settings")
+        let settingsSearch = app.searchFields.firstMatch
+        tap(settingsSearch, in: app)
+        settingsSearch.typeText("group items into collections")
+        tap(app.buttons["settings.search.result.library-group-collections"], in: app)
+        XCTAssertTrue(app.navigationBars["Libraries"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(folderSetting.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(folderSetting.value as? String, "0")
+        let control = folderSetting.switches.firstMatch
+        if control.exists {
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        } else {
+            folderSetting.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        }
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (folderSetting.value as? String) == "1"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed, app.debugDescription)
+        goBack(from: "Libraries")
+        selectTab("Libraries", destination: "Ordinary Books")
+        tap(openSeries, in: app)
+        XCTAssertTrue(harbor.waitForExistence(timeout: 8))
+        XCTAssertTrue(paper.exists, "Metadata groups across the authorized library are still available.")
+        XCTAssertFalse(member(stock.denied).exists || member(stock.loose).exists)
+        let harborBooks = stock.harbor.map(member)
+        XCTAssertTrue(harborBooks.allSatisfy(\.exists))
+        XCTAssertLessThan(harborBooks[0].frame.minY, harborBooks[1].frame.minY)
+        XCTAssertTrue(app.staticTexts["Footnotes"].exists)
+        XCTAssertTrue(stock.footnotes.map(member).allSatisfy(\.exists))
+        tap(harborBooks[0], in: app)
+        XCTAssertTrue(app.staticTexts["Zulu Harbor Issue"].firstMatch.waitForExistence(timeout: 8))
+        tap(app.navigationBars.buttons.firstMatch, in: app)
+        XCTAssertTrue(harborBooks[0].waitForExistence(timeout: 8))
+        XCTAssertTrue(harbor.exists)
+        goBack(from: "Series")
+
+        var deny = URLRequest(url: url.appending(path: "fixture/book-series/folders-unavailable"))
+        deny.httpMethod = "POST"
+        deny.setValue(token, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+        let (_, response) = try await URLSession.shared.data(for: deny)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        tap(openSeries, in: app)
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 8))
+        XCTAssertTrue(paper.waitForExistence(timeout: 8))
+        XCTAssertFalse(harbor.exists)
+        goBack(from: "Series")
+        XCTAssertTrue(openSeries.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["catalog.item.\(stock.loose)"].firstMatch.exists)
+    }
+
+    @MainActor
     func testReadsAuthenticatedCBRAndCB7AndReopensTheDownloadedCB7WithoutServerBytes() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_COMICS_FIXTURE_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else { throw XCTSkip("Start the local comics fixture.") }

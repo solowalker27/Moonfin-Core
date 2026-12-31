@@ -231203,6 +231203,41 @@
         }
       }
     },
+    "Treat Book Folders as Series": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tracta les carpetes de llibres com a sèries"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Käsittele kirjakansioita sarjoina"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Traiter les dossiers de livres comme des séries"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Considera le cartelle dei libri come serie"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kitap klasörlerini seri olarak ele al"
+          }
+        }
+      }
+    },
     "Trending": {
       "extractionState": "manual",
       "localizations": {
