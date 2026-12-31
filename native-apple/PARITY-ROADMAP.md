@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**158 of 189 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**159 of 189 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 41 | 1 | 3 | 2 |
+| iPhone and shared playback | 42 | 0 | 3 | 2 |
 | iPhone and shared catalog | 47 | 1 | 3 | 1 |
 | iPhone and shared personal features | 10 | 0 | 2 | 2 |
 | Apple TV | 38 | 0 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **158** | **2** | **19** | **10** |
+| **Total** | **159** | **1** | **19** | **10** |
 
-**Active work** covers iPhone Jellyfin HLS Episode recovery and pending Seerr request cancellation from Jellyfin Details. Apple TV Settings focus is being audited.
+**Active work** covers pending Seerr request cancellation from iPhone Jellyfin Details. Apple TV Settings focus and the next Jellyfin playback workflow are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -34,7 +34,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | --- | --- | --- |
 | Complete | **Direct Play, HLS and EDL** | Original-time resume and reporting, HEVC and surround stream copy when compatible, and separate delivered video and audio in Playback Info. |
 | Complete | **Playback recovery** | Eligible iPhone Jellyfin HLS movies reopen at the original EDL position after terminal connection loss, with Automatic quality, the same AAC audio and subtitles Off. |
-| In progress | **HLS Episode recovery after connection loss** | Reopen the same eligible iPhone Jellyfin Episode with its verified original time, AAC and playback intent. |
+| Complete | **HLS Episode recovery after connection loss** | iPhone recovers the exact eligible Jellyfin HLS Episode at its original EDL position with verified AAC after Jellyfin accepts the prior Stop. |
 | Complete | **Active tracks in Playback Info** | Eligible iPhone HLS movies mark the exact playing audio and loaded primary SubRip separately from delivered output facts. |
 | Complete | **Everyday playback controls** | Auto-hiding player controls, chapter and Timeline navigation on verified sources, speed, skip settings, intro and credits, Next Up and Still Watching. |
 | Complete | **Hold to fast-forward** | Hold the iPhone picture during eligible playback for temporary 2× speed, then release to restore the selected speed. |
@@ -280,7 +280,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 - Jellyfin AVKit Direct Play and HLS, compatible HEVC and AAC or Dolby audio copy, and source-aware Playback Info.
 - Eligible iPhone and Apple TV HLS Playback Info marks the exact playing audio and primary SubRip tracks.
-- Eligible iPhone Jellyfin HLS movies recover after terminal connection loss at the same EDL position with the same audio.
+- Eligible iPhone Jellyfin HLS Movies and Episodes recover after terminal connection loss at the confirmed EDL position with the same audio.
 - Original EDL cuts, resume, seeks and reporting. Chapter artwork and Timeline preview and Jump on verified editions.
 - Chapter-first Previous and Next on iPhone and Apple TV, with exact prior-session cleanup before changing episodes.
 - Exact Direct Play AAC, Primary Off and native embedded-text carry. Ambiguous choices use the verified per-platform fallback.
