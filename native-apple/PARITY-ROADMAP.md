@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**116 of 145 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**117 of 146 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 27 | 1 | 3 | 2 |
-| iPhone and shared catalog | 37 | 0 | 3 | 1 |
+| iPhone and shared playback | 28 | 0 | 3 | 2 |
+| iPhone and shared catalog | 37 | 1 | 3 | 1 |
 | iPhone and shared personal features | 6 | 0 | 2 | 1 |
 | Apple TV | 31 | 1 | 3 | 1 |
 | iPad | 11 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **116** | **2** | **19** | **8** |
+| **Total** | **117** | **2** | **19** | **8** |
 
-**Active work** covers iPhone saved Originals in the episode queue and the Apple TV screensaver genre picker. The next Jellyfin discovery workflow is being audited.
+**Active work** covers iPhone Jellyfin Collections in title Details and the Apple TV screensaver genre picker. The next Jellyfin DVR workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -61,7 +61,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Original downloads through terminal Next Up** | After an eligible iPhone Jellyfin Direct Play predecessor stops, terminal Next Up can start the exact saved episode at zero. |
 | Complete | **In-player series recording readback** | iPhone Jellyfin confirms exact series edits in the live player and its Guide, refreshing current and next timer status on the same stream. |
 | Complete | **Moonbase download policy** | iPhone Jellyfin imports and publishes Mobile quality, Wi-Fi and storage limits for future transfers, with read-only recovery after an interrupted publish. |
-| In progress | **Saved Originals in manual episode changes** | Open the exact local eligible saved Original from iPhone episode queue navigation and honor Play from Server for the queue. |
+| Complete | **Saved Originals in manual episode changes** | Eligible iPhone Jellyfin episode navigation opens the exact saved Original. Play Queue from Server keeps the selected queue online. |
 | Planned | **Advanced downloads and DVR** | Finish remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
@@ -92,6 +92,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Private playlist drag** | iPhone Jellyfin Details and Edit offer native drag for fully visible private playlists in original order, with exact single-move verification. |
 | Complete | **People sort with Moonbase** | iPhone can import or publish the owned Moonbase Global People sort and preserves existing device overrides. |
 | Complete | **Jellyfin Details section preferences** | iPhone controls Cast, Directors and Writers, Studios, Extras, More Like This and supported Reviews per viewer on eligible Movie and Series Details. |
+| In progress | **Collections in title Details** | Show exact authorized Jellyfin parent Collections and ordered members on iPhone Movie and Series Details. |
 | Planned | **Remaining catalog and title actions** | Finish reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
@@ -250,7 +251,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Next Up timing, Still Watching, Cinema Mode, playback speed and eligible queue editing.
 - Guide favorites, channel preview, Watch Live, recording scheduling and confirmed iPhone in-player series edits.
 - Growing-recording playback and completion on covered routes, including native Apple TV continuation.
-- iPhone Jellyfin supports matching saved Originals from Details and terminal Next Up, and Moonbase sync for future download quality, Wi-Fi and storage policy.
+- iPhone Jellyfin supports matching saved Originals from Details, eligible manual episode changes and terminal Next Up, and Moonbase sync for future download quality, Wi-Fi and storage policy.
 - Optional Aether offline Matroska and M2TS support, with exact extracted picture subtitles where Jellyfin provides them.
 
 ### Home, search and library
