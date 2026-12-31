@@ -25,7 +25,7 @@ MOVIE = "Separate Stock Picture"
 TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockPrivateMusicPlaylistRetainsItsExactRepeatedOccurrences"
 
 
-def stock_catalog(cleanup, viewer_name=VIEWER):
+def stock_catalog(cleanup, viewer_name=VIEWER, *, track_durations=(150, 150, 150)):
     root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="moonfin-stock-music-playlist-")))
     album_folder = root / "media" / "music" / STOCK["ARTIST"] / STOCK["ALBUM"]
     album_folder.mkdir(parents=True)
@@ -33,9 +33,10 @@ def stock_catalog(cleanup, viewer_name=VIEWER):
     folder.mkdir(parents=True)
     (root / "config").mkdir()
     (root / "cache").mkdir()
-    for index, (title, frequency) in enumerate(zip(STOCK["TRACKS"], (433, 509, 613)), start=1):
+    tracks = zip(STOCK["TRACKS"], (433, 509, 613), track_durations)
+    for index, (title, frequency, duration) in enumerate(tracks, start=1):
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                        f"sine=frequency={frequency}:duration=150", "-metadata", f"title={title}",
+                        f"sine=frequency={frequency}:duration={duration}", "-metadata", f"title={title}",
                         "-metadata", f"artist={STOCK['ARTIST']}", "-metadata", f"album_artist={STOCK['ARTIST']}",
                         "-metadata", f"album={STOCK['ALBUM']}", "-metadata", f"track={index}/3",
                         "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
@@ -85,7 +86,7 @@ def stock_catalog(cleanup, viewer_name=VIEWER):
     return admin, address, viewer, user, password, album_id, tracks, movie
 
 
-def seed_playlists(admin, viewer, user, album, tracks, movie):
+def seed_playlists(admin, viewer, user, album, tracks, movie, *, duplicate_tail=False):
     cover = CONTROLS["paint_stock_cover"](admin, viewer, user, album, tracks)
 
     def playlist(name, items):
@@ -113,10 +114,11 @@ def seed_playlists(admin, viewer, user, album, tracks, movie):
         return dict(id=playlist_id, title=name, occurrences=occurrences)
 
     first, second, unused = tracks
-    music = playlist(MUSIC, [first, first, second])
+    music = playlist(MUSIC, [second, first, first] if duplicate_tail else [first, first, second])
     # Keep ordinary Play All's first-unwatched choice independent of the earlier music test.
     mixed = playlist(MIXED, [unused, movie])
-    assert music["occurrences"][0]["entry"] == music["occurrences"][1]["entry"]
+    duplicates = music["occurrences"][-2:] if duplicate_tail else music["occurrences"][:2]
+    assert duplicates[0]["entry"] == duplicates[1]["entry"]
     assert all(row["type"] == row["mediaType"] == "Audio" and row["albumTag"] == cover for row in music["occurrences"])
     assert [row["type"] for row in mixed["occurrences"]] == ["Audio", "Movie"]
     return dict(music=music, mixed=mixed, coverTag=cover)
