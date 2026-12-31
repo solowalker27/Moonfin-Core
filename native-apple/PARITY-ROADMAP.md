@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**151 of 182 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**152 of 183 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 39 | 0 | 3 | 2 |
+| iPhone and shared playback | 39 | 1 | 3 | 2 |
 | iPhone and shared catalog | 44 | 1 | 3 | 1 |
 | iPhone and shared personal features | 10 | 0 | 2 | 2 |
 | Apple TV | 37 | 0 | 3 | 1 |
-| iPad | 17 | 1 | 3 | 3 |
+| iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **151** | **2** | **19** | **10** |
+| **Total** | **152** | **2** | **19** | **10** |
 
-**Active work** covers iPad Movie Library Folder View and Seerr Watchlist from iPhone Jellyfin Details. The next Jellyfin playback control is being audited.
+**Active work** covers repeat-aware Next in the iPhone mini-player and Seerr Watchlist from Jellyfin Details. The next iPad or Apple TV user workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -60,6 +60,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Recap, Preview and Commercial markers** | Eligible iPhone Jellyfin Direct Play episodes offer independent Ask, Automatic and Off settings and respect the original EDL clock. |
 | Complete | **Deliberate seeks and Ask markers** | Eligible iPhone Jellyfin chapter and picture seeks keep Ask prompts quiet at the landing, preserve automatic skips and restore Ask on genuine re-entry. |
 | Complete | **Private music playlist Repeat on iPhone** | Eligible Jellyfin Direct Play preserves exact duplicate occurrences and Repeat One, All and Off through iPhone full-screen and minimized playback. |
+| In progress | **Repeat-aware Next in the iPhone mini-player** | Apply the eligible Jellyfin private playlist’s exact repeat mode when advancing from the mini-player. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Complete | **Original downloads from Movie Details** | iPhone Jellyfin resumes a matching playable saved MP4 Original without a server playback session when no edit applies, with one-shot Play from Server. |
 | Complete | **Original downloads from Episode Details** | iPhone Jellyfin can start the exact saved Original and retain the authorized Series queue, including an unsaved next episode. |
@@ -221,7 +222,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Downloads navigation pane on iPad** | Wide iPad Jellyfin layouts keep storage, media filters and Active Downloads beside the saved list and retain the exact selection in compact width. |
 | Complete | **Library Alphabet rail on iPad** | Eligible iPad Jellyfin Libraries support wide and narrow Alphabet touch jumps, exact title return and native Jump to Letter with large text. |
 | Complete | **Verified Series Recordings edits on iPad** | iPad retains the exact draft across rotation, confirms the Jellyfin rule before dismissal and refreshes affected showings. |
-| In progress | **Movie Library Folder View on iPad** | Browse exact authorized Movie folders and direct children, with per-library flat or folder preferences and native Details Back. |
+| Complete | **Movie Library Folder View on iPad** | iPad Jellyfin switches each eligible Movie Library between flat results and exact direct folders, with native Details Back across widths. |
 | Planned | **Dedicated layouts** | Finish remaining compact and regular Settings, sidebar, Quick Look, Search, Downloads and DVR coverage. |
 | Needs verification | **Windowed Apps resizing** | Verify a live iPad scene resize at fixed orientation and exact Quick Look return. Device Hub automation did not return UI state in the owned simulator. |
 | Needs verification | **Search keyboard Back** | Confirm hardware Escape reaches the active iPad Quick Look or Details layer, then verify one-layer Back with the same query and result. |
@@ -298,7 +299,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Rewatch and Since You Watched respect visible libraries for eligible Moonfin-ranked queries. Media Server keeps Jellyfin’s authorized order.
 - Movie, TV Shows and mixed recommendation shelves reach beyond the first 15 cards on iPhone and Apple TV.
 - Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
-- Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing. iPhone Jellyfin Library grids have independent progress and unwatched-count visibility. Apple TV adds exact folder ancestor jumps and searchable Genres and Tags. iPad Jellyfin supports Alphabet touch jumps and a larger-text picker.
+- Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing. iPhone Jellyfin Library grids have independent progress and unwatched-count visibility. Apple TV adds exact folder ancestor jumps and searchable Genres and Tags. iPad Jellyfin supports Alphabet touch jumps, a larger-text picker, and per-library Movie Folder View.
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered. Apple TV Saved Titles offers typed Favorites with Siri pagination and return. Companion Search restores the exact interrupted library title, and authorized destination commands dismiss owned idle overlays.
 - iPhone private playlist Details and Edit support exact move and drag. Eligible playlists sort and filter exact occurrences for Play or Shuffle.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice. iPhone offers viewer-specific Jellyfin Details sections, authorized parent Collections and companion-gated Reviews. Eligible BoxSets show verified missing movies and exact Seerr requests.
