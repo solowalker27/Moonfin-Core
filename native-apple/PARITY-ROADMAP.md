@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**125 of 154 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**126 of 155 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 31 | 0 | 3 | 2 |
+| iPhone and shared playback | 31 | 1 | 3 | 2 |
 | iPhone and shared catalog | 39 | 1 | 3 | 1 |
 | iPhone and shared personal features | 6 | 0 | 2 | 1 |
-| Apple TV | 34 | 1 | 3 | 1 |
+| Apple TV | 35 | 0 | 3 | 1 |
 | iPad | 11 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **125** | **2** | **19** | **8** |
+| **Total** | **126** | **2** | **19** | **8** |
 
-**Active work** covers iPhone Moonbase Calendar filter publishing and Apple TV companion Search return. Automatic watched-download removal is being audited.
+**Active work** covers iPhone Moonbase Calendar filter publishing and timed watched-download removal. The next Apple TV Jellyfin navigation workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -65,6 +65,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Verified Series Recordings edits** | iPhone Jellyfin Series Recordings confirms the changed rule and refreshes Scheduled before dismissing the editor. |
 | Complete | **Automatic Live TV retune** | iPhone Jellyfin restores the exact channel after terminal failure when the old session Stop and tuner Close are accepted. A refusal or viewer exit prevents adoption. |
 | Complete | **Finished manual download prompts** | With Ask Me enabled, iPhone offers Keep, Not Now or exact local removal after eligible manually saved playback passes 90% and the queue closes. |
+| In progress | **Timed removal of watched manual downloads** | Apply the viewer’s selected delay to eligible exact Jellyfin downloads while preserving active, kept, pre-policy and automated copies. |
 | Planned | **Advanced downloads and DVR** | Finish remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
@@ -170,7 +171,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Typed Favorites in Saved Titles** | Apple TV browses and sorts authorized Movie, Series and Episode favorites, with Siri pagination and exact Details return focus. |
 | Complete | **Books format filtering on Apple TV** | Apple TV filters authorized Jellyfin Books, Audiobooks and Comics and restores the exact title and Siri focus through Details and Back. |
 | Complete | **Books Series on Apple TV** | Apple TV groups authorized Jellyfin issues by metadata or optional folders, shows viewer progress and restores exact Siri focus through Details. |
-| In progress | **Companion Search return** | Apple TV returns from authorized Jellyfin companion Search to the interrupted exact library title. |
+| Complete | **Companion Search return** | Authorized Apple TV Jellyfin companion Search returns through result Details and the current query to the original exact library title. GoHome clears that return. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
@@ -271,7 +272,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Movie, TV Shows and mixed recommendation shelves reach beyond the first 15 cards on iPhone and Apple TV.
 - Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
 - Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing. Apple TV adds exact folder ancestor jumps and searchable Genres and Tags.
-- Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered. Apple TV Saved Titles offers typed Favorites with Siri pagination and return.
+- Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered. Apple TV Saved Titles offers typed Favorites with Siri pagination and return. Companion Search restores the exact interrupted library title.
 - iPhone private playlist Details and Edit support exact move and drag. Eligible playlists sort and filter exact occurrences for Play or Shuffle.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice. iPhone offers viewer-specific Jellyfin Details sections, authorized parent Collections and companion-gated Reviews.
 - iPhone and Apple TV show typed Jellyfin People credits and per-viewer sorting. iPhone publishes the Global sort, and Apple TV can import its resolved Moonbase value.
