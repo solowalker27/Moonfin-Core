@@ -3147,6 +3147,176 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertTrue(final.playbackRequests.isEmpty)
     }
 
+    // The pinned QuickLookFrame recomputes its placement for Series and Episode Details too.
+    @MainActor
+    func testStockJellyfinIPadSearchTVTitleQuickLookAdaptsAcrossRotation() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_IPAD_SEARCH_QUICK_LOOK_"
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              let rawURL = environment[prefix + "URL"], let url = URL(string: rawURL), url.host() == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let raw = environment[prefix + "STOCK"],
+              let username = environment[prefix + "USERNAME"], let password = environment[prefix + "PASSWORD"] else {
+            throw XCTSkip("Run the stock Jellyfin Series and Episode Quick Look fixture on the dedicated iPad.")
+        }
+        struct Stock: Decodable {
+            let term: String
+            let movie: String
+            let series: String
+            let episode: String?
+            let season: String?
+            let seriesTitle: String?
+            let episodeTitle: String?
+        }
+        struct Receipt: Decodable {
+            let exactTitleAnswers: Int
+            let details: [String]
+            let unexpectedWrites: [String]
+            let invalid: [String]
+            let playbackRequests: [String]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        guard let episode = stock.episode, let season = stock.season,
+              let seriesTitle = stock.seriesTitle, let episodeTitle = stock.episodeTitle else {
+            throw XCTSkip("Select the --ipad-tv-quick-look fixture mode.")
+        }
+        let device = XCUIDevice.shared
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        device.orientation = .portrait
+        app.launch()
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+
+        func until(_ predicate: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 12), .completed, app.debugDescription, file: file, line: line)
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], rawURL), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            scrollTo(field, in: app)
+            tap(field)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        scrollTo(signIn, in: app)
+        tap(signIn)
+        XCTAssertTrue(app.textFields["login.address"].waitForNonExistence(timeout: 12), app.debugDescription)
+        let notNow = app.sheets["Save Password?"].buttons["Not Now"]
+        if notNow.waitForExistence(timeout: 3) { tap(notNow) }
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height }
+        tap(app.cells["gearshape"].firstMatch)
+        let style = app.descendants(matching: .any)["settings.detailStyle"].firstMatch
+        scrollTo(style, in: app)
+        tap(style)
+        let quickLookStyle = app.buttons["settings.detailStyle.style.quickLook"]
+        scrollTo(quickLookStyle, in: app)
+        tap(quickLookStyle)
+        tap(app.cells["magnifyingglass"].firstMatch)
+        let search = app.navigationBars["Search"]
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText(stock.term)
+
+        let series = app.buttons["catalog.item." + stock.series].firstMatch
+        let leaf = app.buttons["catalog.item." + episode].firstMatch
+        let movie = app.buttons["catalog.item." + stock.movie].firstMatch
+        until { series.exists && leaf.exists && movie.exists }
+        dismissSearchKeyboard(in: app)
+        let before = try await receipt()
+        XCTAssertGreaterThan(before.exactTitleAnswers, 0)
+        let category = app.descendants(matching: .any)["catalog.search.category"].firstMatch
+        let drawer = app.descendants(matching: .any)["detail.quickLook.drawer"].firstMatch
+        let sheet = app.descendants(matching: .any)["detail.quickLook.sheet"].firstMatch
+        let close = app.buttons["detail.quickLook.close"].firstMatch
+        let full = app.buttons["detail.quickLook.fullDetails"].firstMatch
+        let details = app.navigationBars["Details"].firstMatch
+
+        func expectSearch(_ result: XCUIElement, category expected: String) {
+            until { search.exists && result.isHittable && !sheet.exists && !drawer.exists && !details.exists }
+            XCTAssertEqual(field.value as? String, stock.term)
+            XCTAssertEqual(category.value as? String, expected)
+            XCTAssertFalse(movie.exists, "The same category must also omit the unrelated movie.")
+        }
+        func expectPreview(_ result: XCUIElement, title: String, wide: Bool) {
+            let panel = wide ? drawer : sheet
+            let other = wide ? sheet : drawer
+            until {
+                (wide ? app.frame.width > app.frame.height : app.frame.width < app.frame.height)
+                    && panel.exists && !other.exists && full.isHittable && close.isHittable
+                    && panel.staticTexts[title].firstMatch.exists
+            }
+            XCTAssertFalse(details.exists || result.isHittable)
+            if wide {
+                XCTAssertEqual(panel.frame.maxX, app.frame.maxX, accuracy: 2)
+                XCTAssertEqual(panel.frame.width, min(620, max(420, app.frame.width * 0.5)), accuracy: 2)
+            }
+            print("iPad Quick Look \(title) \(wide ? "drawer" : "sheet") app \(app.frame) panel \(panel.frame)")
+        }
+        func openDetails(_ result: XCUIElement, title: String, category selected: String) {
+            tap(full)
+            until { details.exists && !sheet.exists && !drawer.exists && app.staticTexts[title].firstMatch.exists }
+            tap(details.buttons["BackButton"].firstMatch)
+            expectSearch(result, category: selected)
+        }
+
+        tapSearchCategory("TV Shows", in: app)
+        expectSearch(series, category: "TV Shows")
+        XCTAssertFalse(leaf.exists)
+        tap(series)
+        expectPreview(series, title: seriesTitle, wide: true)
+        device.orientation = .portrait
+        expectPreview(series, title: seriesTitle, wide: false)
+        tap(close)
+        expectSearch(series, category: "TV Shows")
+        tap(series)
+        expectPreview(series, title: seriesTitle, wide: false)
+        device.orientation = .landscapeLeft
+        expectPreview(series, title: seriesTitle, wide: true)
+        openDetails(series, title: seriesTitle, category: "TV Shows")
+        XCTAssertFalse(leaf.exists)
+
+        tapSearchCategory("Episodes", in: app)
+        expectSearch(leaf, category: "Episodes")
+        XCTAssertFalse(series.exists)
+        device.orientation = .portrait
+        until { app.frame.width < app.frame.height && leaf.isHittable }
+        tap(leaf)
+        expectPreview(leaf, title: episodeTitle, wide: false)
+        device.orientation = .landscapeLeft
+        expectPreview(leaf, title: episodeTitle, wide: true)
+        tap(close)
+        expectSearch(leaf, category: "Episodes")
+        tap(leaf)
+        expectPreview(leaf, title: episodeTitle, wide: true)
+        device.orientation = .portrait
+        expectPreview(leaf, title: episodeTitle, wide: false)
+        openDetails(leaf, title: episodeTitle, category: "Episodes")
+        XCTAssertFalse(series.exists)
+
+        let final = try await receipt()
+        let IDs = Set(final.details.dropFirst(before.details.count))
+        XCTAssertTrue(IDs.contains(stock.series) && IDs.contains(episode))
+        XCTAssertTrue(IDs.isSubset(of: [stock.series, episode, season]))
+        XCTAssertTrue(final.invalid.isEmpty)
+        XCTAssertTrue(final.unexpectedWrites.isEmpty)
+        XCTAssertTrue(final.playbackRequests.isEmpty)
+    }
+
     @MainActor
     func testSpotlightAndQuickLookKeepAuthenticatedRatingsAndFavorites() throws {
         try verifyAuthenticatedRating(in: [("spotlight", "Spotlight"), ("quickLook", "Quick Look")], showsExtras: true)

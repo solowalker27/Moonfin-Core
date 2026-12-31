@@ -16,7 +16,7 @@ struct NativeQuickLookRequest {
     let item: MediaItem
     let openFull: () -> Void
     let openOther: (MediaItem) -> Void
-    var adaptsIPadSearchMovie = false
+    var adaptsIPadSearchTitle = false
 }
 
 struct NativeQuickLookRouter {

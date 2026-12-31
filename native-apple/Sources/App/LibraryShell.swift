@@ -769,7 +769,7 @@ struct MoonfinLibraryShell: View {
         #if os(iOS)
         guard retiringTabletQuickLookSheet == nil else { return }
         var preview = PresentedQuickLook(request: request, placement: quickLookPlacement)
-        if request.adaptsIPadSearchMovie, UIDevice.current.userInterfaceIdiom == .pad,
+        if request.adaptsIPadSearchTitle, UIDevice.current.userInterfaceIdiom == .pad,
            let session, session.kind == .jellyfin {
             let scope = TabletQuickLookScope(owner: session, revision: accounts.activeProfileRevision)
             guard authorizesTabletQuickLook(scope, item: request.item) else { return }
@@ -1301,7 +1301,7 @@ struct MoonfinLibraryShell: View {
             #if os(iOS)
             Tab(value: DestinationTab.search, role: .search) {
                 CatalogNavigation(initialItem: selectedTab == .search ? initialFederatedItem : nil,
-                                  adaptsIPadSearchMovieQuickLook: UIDevice.current.userInterfaceIdiom == .pad && session?.kind == .jellyfin,
+                                  adaptsIPadSearchTitleQuickLook: UIDevice.current.userInterfaceIdiom == .pad && session?.kind == .jellyfin,
                                   initialDetailStyle: preferredDetailStyle,
                                   detail: detail, remote: searchRemote, remoteEnabled: remoteControlActive) { open in
                     makeSearchView(open: open)
@@ -2592,7 +2592,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     let remote: RemoteCatalogFocus?
     let remoteEnabled: Bool
     let canOpenNotifiedItem: (NotifiedLibraryItem) -> Bool
-    let adaptsIPadSearchMovieQuickLook: Bool
+    let adaptsIPadSearchTitleQuickLook: Bool
     let content: (@escaping (MediaItem) -> Void) -> Content
 
     private struct SeasonOpenedFromSeries: Hashable {
@@ -2603,7 +2603,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
          initialPlayback: NativeMediaBarActivation.Intent? = nil, genreCatalog: CatalogModel? = nil,
          opensInitialHomeActivityDetails: Bool = false,
          opensInitialLinkedLibraryDetails: Bool = false,
-         adaptsIPadSearchMovieQuickLook: Bool = false,
+         adaptsIPadSearchTitleQuickLook: Bool = false,
          initialDetailStyle: NativeDetailStyle,
          detail: @escaping (MediaItem, @escaping (MediaItem) -> Void) -> Detail,
          remote: RemoteCatalogFocus? = nil, remoteEnabled: Bool = false,
@@ -2616,7 +2616,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
         self.remoteEnabled = remoteEnabled
         _notifiedItem = notifiedItem
         self.canOpenNotifiedItem = canOpenNotifiedItem
-        self.adaptsIPadSearchMovieQuickLook = adaptsIPadSearchMovieQuickLook
+        self.adaptsIPadSearchTitleQuickLook = adaptsIPadSearchTitleQuickLook
         self.content = content
         var path = NavigationPath()
         let preview = initialPlayback == nil && !opensInitialHomeActivityDetails
@@ -2641,8 +2641,9 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     var body: some View {
         NavigationStack(path: $path) {
             content { item in
-                let adaptive = adaptsIPadSearchMovieQuickLook && path.isEmpty && item.type == "Movie"
-                open(item, adaptsIPadSearchMovie: adaptive) { openPage(item) }
+                let adaptive = adaptsIPadSearchTitleQuickLook && path.isEmpty
+                    && ["Movie", "Series", "Episode"].contains(item.type)
+                open(item, adaptsIPadSearchTitle: adaptive) { openPage(item) }
             }
                 .environment(\.remoteCatalogFocus, remoteEnabled && path.isEmpty ? remote : nil)
                 .environment(\.catalogIsAtRoot, path.isEmpty)
@@ -2787,11 +2788,11 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
         open(item) { openPage(item) }
     }
 
-    private func open(_ item: MediaItem, adaptsIPadSearchMovie: Bool = false, fullDetails: @escaping () -> Void) {
+    private func open(_ item: MediaItem, adaptsIPadSearchTitle: Bool = false, fullDetails: @escaping () -> Void) {
         guard kidsModePolicy.allows(item) else { return }
         if let quickLookRouter, offersQuickLook(item) {
             quickLookRouter.present(NativeQuickLookRequest(item: item, openFull: fullDetails, openOther: open,
-                                                         adaptsIPadSearchMovie: adaptsIPadSearchMovie))
+                                                         adaptsIPadSearchTitle: adaptsIPadSearchTitle))
         } else {
             fullDetails()
         }

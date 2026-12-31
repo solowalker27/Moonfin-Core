@@ -26,6 +26,7 @@ USERNAME = "search-categories-fixture-viewer"
 TERM = "quartz"
 MOVIE = "Quartz Aperture"
 SERIES = "Quartz Station"
+TV_QUICK_LOOK_EPISODE = "Quartz First Signal"
 PERSON = "Robin Quartz"
 SYNOPSIS = "An exact stock Jellyfin movie from the isolated Apple TV Search fixture."
 HOST_TEST = "MoonfinNativeTVTests/JellyfinTVSearchFixtureTests/testSeedStockJellyfinSearchCategoriesViewer"
@@ -35,6 +36,8 @@ KEYBOARD_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                  "testStockJellyfinAppleTVKeyboardBackPreservesNewerRemoteSearch")
 IPAD_QUICK_LOOK_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                         "testStockJellyfinIPadSearchMovieQuickLookAdaptsAcrossRotation")
+IPAD_TV_QUICK_LOOK_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                           "testStockJellyfinIPadSearchTVTitleQuickLookAdaptsAcrossRotation")
 IPAD_APPEARANCE_TEST = ("MoonfinNativeUITests/SettingsSearchUITests/"
                         "testStockJellyfinIPadAppearancePreviewsKeepChoicesAcrossWidthsAndEntryPoints")
 KEYBOARD_DEVICE = "moonfin-stock-search-categories-tv"
@@ -42,7 +45,7 @@ KEYBOARD_INPUT = "fixture-keyboard-search"
 KEYBOARD_TERMS = {"station", "aperture", "obsolete snapshot", "detached query"}
 
 
-def write_media(root):
+def write_media(root, tv_quick_look=False):
     clip = root / "fixture.mp4"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=navy:s=320x180:r=24:d=12",
@@ -60,11 +63,12 @@ def write_media(root):
     (series / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title></tvshow>\n")
     episode = season / f"{SERIES} S01E01"
     os.link(clip, episode.with_suffix(".mp4"))
+    episode_title = TV_QUICK_LOOK_EPISODE if tv_quick_look else "First Signal"
     episode.with_suffix(".nfo").write_text(
-        "<episodedetails><title>First Signal</title><season>1</season><episode>1</episode></episodedetails>\n")
+        f"<episodedetails><title>{episode_title}</title><season>1</season><episode>1</episode></episodedetails>\n")
 
 
-def prepare(address):
+def prepare(address, tv_quick_look=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     version = admin.request("/System/Info/Public")["Version"]
@@ -81,21 +85,33 @@ def prepare(address):
     admin.add_library("Search Movies", "movies", "/media/movies")
     admin.add_library("Search TV", "tvshows", "/media/tv")
     admin.request("/Library/Refresh", "POST")
-    title_query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie,Series", "SearchTerm": TERM})
+    included_types = "Movie,Series,Episode" if tv_quick_look else "Movie,Series"
+    expected_titles = {MOVIE, SERIES, TV_QUICK_LOOK_EPISODE} if tv_quick_look else {MOVIE, SERIES}
+    title_query = urlencode({"Recursive": "true", "IncludeItemTypes": included_types, "SearchTerm": TERM})
     people_query = urlencode({"UserId": viewer_id, "SearchTerm": TERM, "Limit": 24, "EnableImageTypes": "Primary"})
     for _ in range(48):
         titles = {row["Name"]: row for row in viewer.request(f"/Users/{viewer_id}/Items?{title_query}")["Items"]}
         people = {row["Name"]: row for row in viewer.request(f"/Persons?{people_query}")["Items"]}
-        if set(titles) == {MOVIE, SERIES} and PERSON in people:
+        if set(titles) == expected_titles and PERSON in people:
             break
         time.sleep(1)
     else:
-        raise RuntimeError("Stock Jellyfin did not index the test movie, series, and credited actor for the exact viewer.")
-    return {"version": version, "viewer": viewer_id, "term": TERM, "synopsis": SYNOPSIS,
-            "movie": titles[MOVIE]["Id"], "series": titles[SERIES]["Id"], "person": people[PERSON]["Id"]}, password
+        raise RuntimeError("Stock Jellyfin did not index the exact fixture titles and credited actor for the viewer.")
+    stock = {"version": version, "viewer": viewer_id, "term": TERM, "synopsis": SYNOPSIS,
+             "movie": titles[MOVIE]["Id"], "series": titles[SERIES]["Id"], "person": people[PERSON]["Id"]}
+    if tv_quick_look:
+        leaf = titles[TV_QUICK_LOOK_EPISODE]["Id"]
+        episode = viewer.request(f"/Users/{viewer_id}/Items/{leaf}")
+        assert episode["Id"] == leaf and episode["Type"] == "Episode" and episode["SeriesId"] == stock["series"]
+        season = viewer.request(f"/Users/{viewer_id}/Items/{episode['SeasonId']}")
+        assert season["Type"] == "Season" and season["SeriesId"] == stock["series"]
+        stock.update(episode=leaf, season=season["Id"], seriesTitle=SERIES, episodeTitle=TV_QUICK_LOOK_EPISODE)
+    return stock, password
 
 
 class SearchCategoriesRelay(LibraryRelay):
+    detail_keys = ("movie", "series", "person")
+
     def catalog_rejection(self, path, query):
         if query.get("searchterm") != TERM or not (path == "/Persons" or path.endswith("/Items")):
             return None
@@ -123,7 +139,7 @@ class SearchCategoriesRelay(LibraryRelay):
                     elif path == f"/Users/{self.server.viewer_id}/Items" and query.get("fields") != "Type,OfficialRating":
                         receipt["exactTitleAnswers"] += 1
                 if match := re.fullmatch(r"/Users/([^/]+)/Items/([^/]+)", path):
-                    if match[2] in {self.server.stock[key] for key in ("movie", "series", "person")}:
+                    if match[2] in {self.server.stock[key] for key in self.detail_keys}:
                         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
                         if match[1] != self.server.viewer_id or not token or token[1] not in self.server.tokens:
                             receipt["invalid"].append(path)
@@ -139,6 +155,10 @@ class IPadQuickLookRelay(SearchCategoriesRelay):
         if path.startswith(("/Sessions/Playing", "/Videos/", "/Audio/")) or path.endswith("/PlaybackInfo"):
             with self.server.lock:
                 self.server.receipt["playbackRequests"].append(path)
+
+
+class IPadTVTitleQuickLookRelay(IPadQuickLookRelay):
+    detail_keys = (*IPadQuickLookRelay.detail_keys, "episode", "season")
 
 
 class IPadAppearanceRelay(IPadQuickLookRelay):
@@ -241,6 +261,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--keyboard-back", action="store_true", help="Check native keyboard Back and newer remote input.")
     modes.add_argument("--ipad-quick-look", action="store_true", help="Check the exact iPad Movie preview across orientations.")
+    modes.add_argument("--ipad-tv-quick-look", action="store_true",
+                       help="Check exact iPad Series and Episode Quick Look across orientations.")
     modes.add_argument("--ipad-appearance-previews", action="store_true",
                        help="Check native iPad Appearance previews and their saved choices.")
     args = parser.parse_args()
@@ -251,13 +273,13 @@ def main():
         prefix = "TEST_RUNNER_MOONFIN_IPAD_APPEARANCE_PREVIEWS_"
         scheme = "MoonfinNative"
         selectors = [IPAD_APPEARANCE_TEST]
-    elif args.ipad_quick_look:
-        handler = IPadQuickLookRelay
+    elif args.ipad_quick_look or args.ipad_tv_quick_look:
+        handler = IPadTVTitleQuickLookRelay if args.ipad_tv_quick_look else IPadQuickLookRelay
         scope = "stock-ipados-search-quick-look"
         temporary_prefix = "moonfin-stock-ipad-search-quick-look-"
         prefix = "TEST_RUNNER_MOONFIN_IPAD_SEARCH_QUICK_LOOK_"
         scheme = "MoonfinNative"
-        selectors = [IPAD_QUICK_LOOK_TEST]
+        selectors = [IPAD_TV_QUICK_LOOK_TEST if args.ipad_tv_quick_look else IPAD_QUICK_LOOK_TEST]
     else:
         handler = SearchKeyboardRelay if args.keyboard_back else SearchCategoriesRelay
         scope = "stock-tvos-search-categories"
@@ -269,7 +291,7 @@ def main():
         root = Path(temporary)
         for part in ("media", "config", "cache"):
             (root / part).mkdir()
-        write_media(root)
+        write_media(root, tv_quick_look=args.ipad_tv_quick_look)
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
             "--label", "org.moonfin.fixture=" + scope,
@@ -279,7 +301,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address)
+            stock, password = prepare(address, tv_quick_look=args.ipad_tv_quick_look)
             print(json.dumps(stock), flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
                 relay.upstream = urlsplit(address)
@@ -291,7 +313,7 @@ def main():
                 relay.released = Event()
                 relay.receipt = {"heldPeople": 0, "peopleAnswers": 0, "exactTitleAnswers": 0,
                                  "details": [], "unexpectedWrites": [], "invalid": []}
-                if args.ipad_quick_look or args.ipad_appearance_previews:
+                if args.ipad_quick_look or args.ipad_tv_quick_look or args.ipad_appearance_previews:
                     relay.released.set()
                     relay.receipt.update(playbackRequests=[], fixtureContainer=container,
                                          fixtureStockPort=urlsplit(address).port, fixtureRelayPort=relay.server_port)
