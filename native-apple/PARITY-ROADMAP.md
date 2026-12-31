@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**134 of 163 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**135 of 165 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 32 | 1 | 3 | 2 |
-| iPhone and shared catalog | 42 | 0 | 3 | 1 |
+| iPhone and shared playback | 33 | 1 | 3 | 2 |
+| iPhone and shared catalog | 42 | 1 | 3 | 1 |
 | iPhone and shared personal features | 6 | 0 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
 | iPad | 13 | 1 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **134** | **2** | **19** | **8** |
+| **Total** | **135** | **3** | **19** | **8** |
 
-**Active work** covers iPhone seek and marker precedence and iPad Settings categories. The next Jellyfin Catalog or Discover workflow is being audited.
+**Active work** covers iPhone caption outlines and shadows, Seerr issue reporting from local Details, and iPad Settings categories.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -52,10 +52,11 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **SubRip selected in Episode Details** | Compatible iPhone Jellyfin episodes Direct Play with external SubRip and Automatic or eligible explicit AAC, with exact authorized fallback. |
 | Complete | **Selected tracks through Credits Next Up** | Eligible iPhone Jellyfin Direct Play episodes retain the exact external WebVTT caption and independent AAC across Play Next and the Credits countdown. |
 | Complete | **SubRip in Episodes and Credits Next Up** | Eligible iPhone Jellyfin Direct Play episodes retain the exact SubRip caption and independent AAC choice through the Episodes picker and Credits Next Up. Ambiguous SubRip choices use Off. |
+| In progress | **iPhone caption outlines and shadows** | Customize app-rendered Jellyfin text with per-output outline color, shared width and shadow while keeping separate secondary cues. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Complete | **Next Up after automatic Credits** | Eligible iPhone Jellyfin Direct Play episodes show early Next Up after automatic Credits reaches a playable post-credits scene, when enabled. |
 | Complete | **Recap, Preview and Commercial markers** | Eligible iPhone Jellyfin Direct Play episodes offer independent Ask, Automatic and Off settings and respect the original EDL clock. |
-| In progress | **Deliberate seeks and Ask markers** | Keep eligible iPhone Jellyfin seek landings clear while retaining automatic skips and exact Ask re-entry. |
+| Complete | **Deliberate seeks and Ask markers** | Eligible iPhone Jellyfin chapter and picture seeks keep Ask prompts quiet at the landing, preserve automatic skips and restore Ask on genuine re-entry. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Complete | **Original downloads from Movie Details** | iPhone Jellyfin resumes a matching playable saved MP4 Original without a server playback session when no edit applies, with one-shot Play from Server. |
 | Complete | **Original downloads from Episode Details** | iPhone Jellyfin can start the exact saved Original and retain the authorized Series queue, including an unsaved next episode. |
@@ -99,6 +100,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Jellyfin Details section preferences** | iPhone controls Cast, Directors and Writers, Studios, Extras, More Like This and supported Reviews per viewer on eligible Movie and Series Details. |
 | Complete | **Collections in title Details** | iPhone Movie and Series Details show authorized parent Jellyfin Collections and their members in release order, with a per-viewer visibility control. |
 | Complete | **Missing movies in Jellyfin Collections** | iPhone BoxSet Details verifies complete authorized membership before showing missing movies and offers exact supported Seerr requests. |
+| In progress | **Seerr issues from Jellyfin Details** | Open the exact authorized Seerr issue form from eligible native Jellyfin titles, with Season and Episode prefilled when available. |
 | Planned | **Remaining catalog and title actions** | Finish reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
@@ -264,7 +266,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls.
 - iPhone hold-to-fast-forward temporarily plays at 2× and restores the selected speed on release.
 - Optional iPhone left-side brightness swipe with an indicator and scoped restoration logic. Physical brightness verification remains open.
-- iPhone Jellyfin supports Recap, Preview and Commercial skip settings on eligible Direct Play episodes and can show Next Up after automatic Credits.
+- iPhone Jellyfin supports Recap, Preview and Commercial skip settings on eligible Direct Play episodes and can show Next Up after automatic Credits. Deliberate chapter and picture seeks suppress Ask at the landing.
 - Next Up timing, Still Watching, Cinema Mode, playback speed and eligible queue editing.
 - Guide favorites, channel preview, Watch Live, recording scheduling and confirmed iPhone series edits from playback and Series Recordings.
 - Growing-recording playback and completion on covered routes, including Apple TV continuation. iPhone Jellyfin retunes the exact channel after confirmed session and tuner closure.
