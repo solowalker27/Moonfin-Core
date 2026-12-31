@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**156 of 187 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**157 of 188 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 41 | 0 | 3 | 2 |
-| iPhone and shared catalog | 46 | 1 | 3 | 1 |
+| iPhone and shared playback | 41 | 1 | 3 | 2 |
+| iPhone and shared catalog | 47 | 0 | 3 | 1 |
 | iPhone and shared personal features | 10 | 0 | 2 | 2 |
 | Apple TV | 37 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **156** | **2** | **19** | **10** |
+| **Total** | **157** | **2** | **19** | **10** |
 
-**Active work** covers Apple TV Details section preferences and Request More from iPhone Jellyfin Series Details. The next playback or DVR workflow is being audited.
+**Active work** covers Apple TV Details section preferences and iPhone Jellyfin HLS Episode recovery. The next Jellyfin title or Calendar workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -34,6 +34,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | --- | --- | --- |
 | Complete | **Direct Play, HLS and EDL** | Original-time resume and reporting, HEVC and surround stream copy when compatible, and separate delivered video and audio in Playback Info. |
 | Complete | **Playback recovery** | Eligible iPhone Jellyfin HLS movies reopen at the original EDL position after terminal connection loss, with Automatic quality, the same AAC audio and subtitles Off. |
+| In progress | **HLS Episode recovery after connection loss** | Reopen the same eligible iPhone Jellyfin Episode with its verified original time, AAC and playback intent. |
 | Complete | **Active tracks in Playback Info** | Eligible iPhone HLS movies mark the exact playing audio and loaded primary SubRip separately from delivered output facts. |
 | Complete | **Everyday playback controls** | Auto-hiding player controls, chapter and Timeline navigation on verified sources, speed, skip settings, intro and credits, Next Up and Still Watching. |
 | Complete | **Hold to fast-forward** | Hold the iPhone picture during eligible playback for temporary 2× speed, then release to restore the selected speed. |
@@ -110,7 +111,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Seerr issues from Jellyfin Details** | Eligible iPhone Jellyfin titles open the exact authorized Seerr issue form, including verified Season and Episode values. |
 | Complete | **Jellyfin Library poster controls** | Eligible iPhone Movie and Series Library grids show or hide watch progress and unwatched counts independently per viewer. |
 | Complete | **Seerr Watchlist from Jellyfin Details** | Eligible iPhone Jellyfin Details manage the exact authorized Seerr Movie or Series Watchlist entry, including a verified Season or Episode parent. |
-| In progress | **Request More from local Series Details** | Request exact eligible missing seasons from iPhone Jellyfin Series Details through the authorized Seerr account. |
+| Complete | **Request More from local Series Details** | iPhone Jellyfin Series Details requests exact eligible Seerr seasons with current quality, quota and read-only receipt verification. |
 | Planned | **Remaining catalog and title actions** | Finish reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
@@ -310,7 +311,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV show typed Jellyfin People credits and per-viewer sorting. iPhone publishes the Global sort, and Apple TV can import its resolved Moonbase value.
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
-- Discover and Requests foundations include watchlists, Issues and Calendar filters. iPhone and Apple TV sort Requests, and iPhone Issue Updates opens the authorized Issues list. Eligible iPhone Jellyfin Details can report an exact Seerr issue or manage its Watchlist entry.
+- Discover and Requests foundations include watchlists, Issues and Calendar filters. iPhone and Apple TV sort Requests, and iPhone Issue Updates opens the authorized Issues list. Eligible iPhone Jellyfin Details can report an exact Seerr issue or manage its Watchlist entry. Eligible local Series offer exact missing-season requests.
 - Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering. iPhone Discover genre filters retain the selected genre across supported types.
 - Configured Discover shelves on iPhone and Apple TV continue in place and preserve loaded cards in See All.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
