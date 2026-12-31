@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**182 of 212 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**184 of 214 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 47 | 1 | 3 | 2 |
+| iPhone and shared playback | 48 | 0 | 3 | 2 |
 | iPhone and shared catalog | 55 | 0 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
-| Apple TV | 47 | 0 | 3 | 1 |
+| Apple TV | 48 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **182** | **1** | **19** | **10** |
+| **Total** | **184** | **1** | **19** | **10** |
 
-**Active work** covers iPhone Mobile download audio selection. Apple TV Carousel focus and remaining Calendar or Discover actions are being audited.
+**Active work** covers Apple TV Countdown Ready Play and its temporary Full Calendar view. The next Jellyfin playback and Siri workflows are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -81,7 +81,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Offline skip markers on iPhone** | Eligible exact Jellyfin Originals retain Ask and Automatic skip markers at original source times while disconnected. |
 | Complete | **Live TV On Now controls on iPhone** | Native iPhone controls show the exact tuned Jellyfin channel and current programme, follow scheduled rollover and clear stale information on retune. |
 | Complete | **Series and Season bulk downloads on iPhone** | Authorized Jellyfin Series and Season Details queue exact eligible All or Unwatched episodes with selected quality and existing-copy deduplication. |
-| In progress | **Selected audio in iPhone Mobile downloads** | Save the explicitly selected eligible Jellyfin Movie audio track without changing the source clock. |
+| Complete | **Selected audio in iPhone Mobile downloads** | Eligible iPhone Jellyfin Mobile Movie downloads keep the exact selected AAC track and original clock through transfer and verified retry. |
 | Planned | **Advanced downloads and DVR** | Finish remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
@@ -216,6 +216,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Apple TV Guide last-channel focus** | Fresh Apple TV Jellyfin Guide entry focuses the last authorized, visible tuned channel for the current viewer without retuning. |
 | Complete | **Books Authors on Apple TV** | Siri browses exact authorized per-title author credits in a Jellyfin Books library and restores author, title and toolbar focus after returning. |
 | Complete | **Apple TV Home card visibility** | Apple TV Jellyfin viewers can independently hide Home descriptions, watch progress and Favorite Shows unwatched counts. |
+| Complete | **Apple TV Carousel shelf focus** | Native Siri Down and Up reach adjacent local Jellyfin Carousel shelves and Menu returns to the exact selected item. |
+| In progress | **Featured Apple TV Countdown actions** | Open a Ready Jellyfin release and temporary Full Calendar while preserving exact Countdown context and Siri Back. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Complete | **Apple TV album Lyrics continuity** | The native Lyrics panel keeps the exact eligible Jellyfin album open through a natural track change and displays the successor’s own lyrics. |
@@ -317,7 +319,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Next Up timing, Still Watching, Cinema Mode, playback speed and eligible queue editing.
 - Guide favorites, channel preview, Watch Live, recording scheduling and confirmed iPhone series edits from playback and confirmed Series Recordings edits on iPhone and iPad. Apple TV restores the current viewer’s last visible tuned channel on fresh Guide entry.
 - Growing-recording playback and completion on covered routes, including Apple TV continuation. iPhone Jellyfin shows the current programme in auto-hiding controls and retunes the exact channel after confirmed session and tuner closure.
-- iPhone Jellyfin supports matching saved Originals from Home activity, Details, eligible manual episode changes, early Credits and terminal Next Up, and Moonbase sync for future download quality, Wi-Fi and storage policy. Eligible watched manual downloads support Ask Me or timed removal with individual and Series Keep. Series and Season Details offer All and Unwatched downloads.
+- iPhone Jellyfin supports matching saved Originals from Home activity, Details, eligible manual episode changes, early Credits and terminal Next Up, and Moonbase sync for future download quality, Wi-Fi and storage policy. Eligible watched manual downloads support Ask Me or timed removal with individual and Series Keep. Series and Season Details offer All and Unwatched downloads. Eligible Mobile movies retain explicitly selected AAC.
 - Optional Aether offline Matroska and M2TS support, plus exact extracted embedded PGS in eligible iPhone Jellyfin Mobile MP4 downloads.
 
 ### Home, search and library
@@ -327,7 +329,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone Jellyfin syncs owned Moonbase Home order and visibility, including activity pairs and explicit adoption after local moves.
 - Rewatch and Since You Watched respect visible libraries for eligible Moonfin-ranked queries. Media Server keeps Jellyfin’s authorized order.
 - Movie, TV Shows and mixed recommendation shelves reach beyond the first 15 cards on iPhone and Apple TV.
-- Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
+- Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch, recommendations and adjacent Carousel shelves.
 - Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing. iPhone Jellyfin Library grids have independent progress and unwatched-count visibility. Apple TV adds exact folder ancestor jumps and searchable Genres and Tags. iPad Jellyfin supports Alphabet touch jumps, a larger-text picker, and per-library Movie Folder View.
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered. Apple TV Saved Titles offers typed Favorites with Siri pagination and return. Companion Search restores the exact interrupted library title, and authorized destination commands dismiss owned idle overlays.
 - iPhone private playlist Details and Edit support exact move and drag. Eligible playlists sort and filter exact occurrences for Play or Shuffle.
