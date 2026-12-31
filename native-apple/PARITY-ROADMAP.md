@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**117 of 146 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**118 of 147 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 28 | 0 | 3 | 2 |
+| iPhone and shared playback | 28 | 1 | 3 | 2 |
 | iPhone and shared catalog | 37 | 1 | 3 | 1 |
 | iPhone and shared personal features | 6 | 0 | 2 | 1 |
-| Apple TV | 31 | 1 | 3 | 1 |
+| Apple TV | 32 | 0 | 3 | 1 |
 | iPad | 11 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **117** | **2** | **19** | **8** |
+| **Total** | **118** | **2** | **19** | **8** |
 
-**Active work** covers iPhone Jellyfin Collections in title Details and the Apple TV screensaver genre picker. The next Jellyfin DVR workflow is being audited.
+**Active work** covers iPhone Jellyfin Collections in title Details and verified Series Recordings edits. The next Apple TV Settings or navigation workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -62,6 +62,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **In-player series recording readback** | iPhone Jellyfin confirms exact series edits in the live player and its Guide, refreshing current and next timer status on the same stream. |
 | Complete | **Moonbase download policy** | iPhone Jellyfin imports and publishes Mobile quality, Wi-Fi and storage limits for future transfers, with read-only recovery after an interrupted publish. |
 | Complete | **Saved Originals in manual episode changes** | Eligible iPhone Jellyfin episode navigation opens the exact saved Original. Play Queue from Server keeps the selected queue online. |
+| In progress | **Verified Series Recordings edits** | Confirm Jellyfin rule changes in iPhone Series Recordings and refresh the affected scheduled showings. |
 | Planned | **Advanced downloads and DVR** | Finish remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
@@ -166,7 +167,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
-| In progress | **Screensaver excluded genres** | Select the active Jellyfin viewer’s exact genres with Siri and filter native Preview artwork. |
+| Complete | **Screensaver excluded genres** | Apple TV saves exact Jellyfin genre names per viewer with Siri and filters native Library Art Preview. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
 | Planned | **Phone-to-TV certificate import** | Implement authenticated pairing and HTTPS-origin-scoped certificate import, then verify on hardware. |
 
@@ -296,7 +297,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs.
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes.
 - iPad launches on iOS 27. Calendar, Movie Quick Look, Appearance, Guide and saved episodes retain their state across rotation. Downloads supports local season queues and scoped removal.
-- Apple TV simulator Top Shelf and exact viewer-scoped title links.
+- Apple TV simulator Top Shelf and exact viewer-scoped title links. Jellyfin screensaver Preview respects exact genre exclusions selected with Siri.
 - Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync. iPhone Jellyfin Books groups authorized issues by series or optional folders and filters Titles by format.
 - Games and RomM integration, eligible cores, saves, controllers, Jellyfin badges, recap and statistics.
 - Plex, Emby and Silo sign-in and user-facing catalog and playback foundations.
