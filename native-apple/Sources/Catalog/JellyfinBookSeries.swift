@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import SwiftUI
 
 struct JellyfinBookSeries {
@@ -14,6 +14,7 @@ struct JellyfinBookSeries {
         }
     }
 
+    #if os(iOS)
     struct Preferences {
         static let storageKey = "jellyfinBookSeriesFolderPreferences"
         private var values: [String: Bool]
@@ -41,6 +42,8 @@ struct JellyfinBookSeries {
         let name: String
         let books: [MediaItem]
     }
+
+    #endif
 
     struct Pages {
         let kinds: Set<String>
@@ -72,6 +75,7 @@ struct JellyfinBookSeries {
 
     private static let bookKinds = ["Book", "AudioBook"]
 
+    #if os(iOS)
     static func groups(books: [MediaItem], folders: [MediaItem]?) -> [Group] {
         let eligible = books.filter { bookKinds.contains($0.type) && !$0.id.isEmpty }
         let foldersByID = Dictionary((folders ?? []).filter { $0.type == "Folder" && !$0.id.isEmpty }
@@ -116,15 +120,20 @@ struct JellyfinBookSeries {
         }
     }
 
+    #endif
+
     static func books(in scope: Scope, fields: String = "SeriesName,ParentId",
                       whileCurrent isCurrent: @MainActor () -> Bool,
                       decodePage: (Data) throws -> MediaPage = { try JSONDecoder().decode(MediaPage.self, from: $0) }) async throws -> [MediaItem] {
         try await items(in: scope, kinds: bookKinds, fields: fields, whileCurrent: isCurrent, decodePage: decodePage)
     }
 
+    #if os(iOS)
     static func folders(in scope: Scope, whileCurrent isCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
         try await items(in: scope, kinds: ["Folder"], fields: "ParentId", whileCurrent: isCurrent)
     }
+
+    #endif
 
     private static func items(in scope: Scope, kinds: [String], fields: String,
                               whileCurrent isCurrent: @MainActor () -> Bool,
@@ -160,6 +169,7 @@ struct JellyfinBookSeries {
     }
 }
 
+#if os(iOS)
 struct JellyfinBookSeriesView: View {
     let scope: JellyfinBookSeries.Scope
     let isCurrent: @MainActor () -> Bool
@@ -240,4 +250,5 @@ struct JellyfinBookSeriesView: View {
         } catch {}
     }
 }
+#endif
 #endif

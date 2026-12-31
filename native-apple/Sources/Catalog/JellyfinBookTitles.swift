@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import SwiftUI
 
 struct JellyfinBookTitles {
@@ -112,8 +112,36 @@ struct JellyfinBookTitlesView: View {
     @State private var selection: JellyfinBookTitles.Format = .all
     @State private var failed = false
     @State private var retry = 0
+    #if os(tvOS)
+    private enum Focus: Hashable {
+        case format
+        case title(String)
+    }
+    @FocusState private var focus: Focus?
+    @State private var returningTitle: (id: String, format: JellyfinBookTitles.Format)?
+    #endif
 
     var body: some View {
+        #if os(tvOS)
+        ScrollViewReader { proxy in
+            titlesList
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if isCurrent(), let snapshot, snapshot.choices.count > 1 {
+                        formatPicker(snapshot)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, CatalogLayout.inset)
+                            .padding(.vertical, 8)
+                            .focusSection()
+                    }
+                }
+                .task { await restoreTitleFocus(using: proxy) }
+        }
+        #else
+        titlesList
+        #endif
+    }
+
+    private var titlesList: some View {
         List {
             if !isCurrent() || failed {
                 ContentUnavailableView("Book Titles Unavailable", systemImage: "books.vertical")
@@ -124,13 +152,11 @@ struct JellyfinBookTitlesView: View {
                     }
                 }
             } else if let snapshot {
+                #if os(iOS)
                 if snapshot.choices.count > 1 {
-                    Picker("Format", selection: $selection) {
-                        ForEach(snapshot.choices) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("books.titles.format")
+                    formatPicker(snapshot)
                 }
+                #endif
                 let titles = snapshot.titles(for: selection)
                 if titles.isEmpty {
                     ContentUnavailableView("No Titles", systemImage: "books.vertical")
@@ -138,11 +164,18 @@ struct JellyfinBookTitlesView: View {
                 ForEach(titles) { book in
                     Button {
                         guard isCurrent() else { return }
+                        #if os(tvOS)
+                        returningTitle = (book.id, selection)
+                        #endif
                         open(book)
                     } label: {
                         Label(book.name, systemImage: snapshot.formats[book.id] == .audiobooks ? "headphones" : "book")
                     }
                     .accessibilityIdentifier("books.titles.item.\(book.id)")
+                    #if os(tvOS)
+                    .id(book.id)
+                    .focused($focus, equals: .title(book.id))
+                    #endif
                 }
             } else {
                 ProgressView("Loading Titles")
@@ -152,12 +185,54 @@ struct JellyfinBookTitlesView: View {
         .task(id: retry) { await load() }
     }
 
+    @ViewBuilder private func formatPicker(_ snapshot: JellyfinBookTitles.Snapshot) -> some View {
+        #if os(tvOS)
+        Menu {
+            Picker("Format", selection: $selection) {
+                ForEach(snapshot.choices) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("Format", systemImage: "line.3.horizontal.decrease")
+        }
+        .accessibilityValue(Text(selection.title))
+        .accessibilityIdentifier("books.titles.format")
+        .focused($focus, equals: .format)
+        #else
+        Picker("Format", selection: $selection) {
+            ForEach(snapshot.choices) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("books.titles.format")
+        #endif
+    }
+
+    #if os(tvOS)
+    private func restoreTitleFocus(using proxy: ScrollViewProxy) async {
+        guard let returningTitle, returningTitle.format == selection, isCurrent(),
+              snapshot?.titles(for: selection).contains(where: { $0.id == returningTitle.id }) == true else { return }
+        await Task.yield()
+        guard !Task.isCancelled, isCurrent(), returningTitle.format == selection else { return }
+        proxy.scrollTo(returningTitle.id, anchor: .center)
+        await Task.yield()
+        guard !Task.isCancelled, isCurrent(), returningTitle.format == selection else { return }
+        self.returningTitle = nil
+        focus = .title(returningTitle.id)
+    }
+    #endif
+
     private func load() async {
         guard snapshot == nil, isCurrent() else { return }
         do {
             let result = try await JellyfinBookTitles.snapshot(in: scope, whileCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent() else { return }
             snapshot = result
+            #if os(tvOS)
+            if result.choices.count > 1 {
+                await Task.yield()
+                if !Task.isCancelled, isCurrent() { focus = .format }
+            }
+            #endif
         } catch where !Task.isCancelled && isCurrent() {
             failed = true
         } catch {}

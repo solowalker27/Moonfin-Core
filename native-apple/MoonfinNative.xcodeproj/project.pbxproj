@@ -647,6 +647,8 @@
 		63FE3C34FA4D4D8A201E62A6 /* JellyfinParentCollections.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1AE8EEB3548441F9AFD936 /* JellyfinParentCollections.swift */; };
 		D75B2E3B633ECBE4E2E577D9 /* JellyfinDetailSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C1772A804E0474CA74BF01A /* JellyfinDetailSections.swift */; };
 		6C0C6934D3D4FE6354B0FDEF /* JellyfinBackups.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFBEA1D48845F3C0BF995BC8 /* JellyfinBackups.swift */; };
+		F4B7F1F4B1CA4344A61543B9 /* JellyfinBookSeries.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6CDE8D38C3EE2664A167DF0 /* JellyfinBookSeries.swift */; };
+		EE61F4CCF96A4A44ACB6667D /* JellyfinBookTitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21D9CCBC55E007D05D239F63 /* JellyfinBookTitles.swift */; };
 		6C43E09FC38A1B6AACE6F7CE /* NativeGameRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30DE521AFBD9D3CCEF0625B1 /* NativeGameRunner.swift */; };
 		6C5FD120F1687829D456302D /* SiloRemoteSubtitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EC673B6B86A37901B84DA3B /* SiloRemoteSubtitles.swift */; };
 		6C6997C60D6D8F2073A76B24 /* GameSearchResultsGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331DE9536DA30582B7941930 /* GameSearchResultsGrid.swift */; };
@@ -4803,6 +4805,8 @@
 				63FE3C34FA4D4D8A201E62A6 /* JellyfinParentCollections.swift in Sources */,
 				D75B2E3B633ECBE4E2E577D9 /* JellyfinDetailSections.swift in Sources */,
 				6C0C6934D3D4FE6354B0FDEF /* JellyfinBackups.swift in Sources */,
+				F4B7F1F4B1CA4344A61543B9 /* JellyfinBookSeries.swift in Sources */,
+				EE61F4CCF96A4A44ACB6667D /* JellyfinBookTitles.swift in Sources */,
 				DA54B7E34C20CAADF9A5D280 /* JellyfinEdlService.swift in Sources */,
 				3CD8D5B5E34B3EF5874F9B56 /* JellyfinGlobalSearch.swift in Sources */,
 				C78D55988B50EADC979B27E4 /* KidsMode.swift in Sources */,
