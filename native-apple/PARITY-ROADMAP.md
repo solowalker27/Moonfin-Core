@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**172 of 203 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**173 of 205 work packages complete. 32 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 45 | 1 | 3 | 2 |
 | iPhone and shared catalog | 51 | 1 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
-| Apple TV | 43 | 0 | 3 | 1 |
+| Apple TV | 44 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **172** | **2** | **19** | **10** |
+| **Total** | **173** | **3** | **19** | **10** |
 
-**Active work** covers iPhone PGS sidecars for converted downloads and per-viewer Calendar layout and scope. The next Apple TV Now Playing playlist action is underway.
+**Active work** covers iPhone PGS sidecars for converted downloads, per-viewer Calendar layout and scope, and Apple TV reversible album Shuffle.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -214,6 +214,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Apple TV album Lyrics continuity** | The native Lyrics panel keeps the exact eligible Jellyfin album open through a natural track change and displays the successor’s own lyrics. |
 | Complete | **Favorite the playing album track on Apple TV** | Siri updates and verifies favorite status for the exact authorized Jellyfin album track without interrupting playback. |
 | Complete | **Apple TV Album Radio** | Eligible Apple TV Jellyfin albums append exact authorized Instant Mix recommendations, show them in Siri Queue, and start only after accepted predecessor Stop. |
+| Complete | **Add the playing song to a playlist on Apple TV** | Siri adds the exact active Jellyfin album track to an owned private music playlist and verifies uncertain results without another write. |
+| In progress | **Reversible album Shuffle on Apple TV** | Shuffle and restore an eligible Jellyfin album queue while preserving the exact active occurrence and playback. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Complete | **Screensaver excluded genres** | Apple TV saves exact Jellyfin genre names per viewer with Siri and filters native Library Art Preview. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
@@ -339,7 +341,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - An authorized standalone Jellyfin song keeps playing while browsing on iPhone and Apple TV.
 - iPhone and Apple TV Lyrics stay open through eligible Jellyfin album track changes and display the current song’s lyrics.
 - Expanded and inline iPhone artwork, Play/Pause, Repeat-aware Next for eligible albums and playlists, and Stop, with exact profile retirement.
-- Apple TV Menu returns from an album to browsing, Now Playing reopens the same session, and Siri can favorite the exact playing album track.
+- Apple TV Menu returns from an album to browsing, Now Playing reopens the same session, and Siri can favorite or add the exact playing album track to a private playlist.
 - iPhone and Apple TV offer Previous, Next and Repeat on eligible Jellyfin Direct Play albums. iPhone adds Music Sleep Timer. Apple TV also supports chapters and eligible Opus-to-AAC HLS transport.
 - Private music-only playlists retain playback and duplicate occurrences on both platforms, with Repeat on eligible Direct Play playlists.
 - iPhone context Play and Apple TV row Play start from the exact private playlist occurrence and reject stale ordering.
