@@ -239,43 +239,58 @@ struct SeerrRequestForm: View {
 }
 
 #if os(iOS)
-struct JellyfinLocalSeriesRequestControl: View {
-    let access: JellyfinLocalSeriesRequestAccess
+struct JellyfinLocalSeerrRequestControl: View {
+    let access: JellyfinLocalSeerrRequestAccess
 
     @AppStorage(JellyfinPendingSeriesRequest.storageKey) private var pendingData = Data()
-    @State private var snapshot: JellyfinLocalSeriesRequestAccess.Snapshot?
+    @AppStorage(JellyfinPendingSeerrCancellation.storageKey) private var pendingCancellationData = Data()
+    @State private var cancellationIntent: CancellationIntent?
+    @State private var approvedCancellation: SeerrOwnedPendingRequest?
+    @State private var cancellationError: String?
+    @State private var snapshot: JellyfinLocalSeerrRequestAccess.Snapshot?
     @State private var sheet: Sheet?
     @State private var sentOwner: JellyfinPendingSeriesRequest.Owner?
 
     private struct Scope: Equatable {
         let viewer: JellyfinDetailSections.Viewer
-        let seriesID: String
+        let itemID: String
         let authorizationID: UUID?
+    }
+
+    private enum CancellationIntent: Equatable {
+        case review(SeerrOwnedPendingRequest)
+        case cancel(SeerrOwnedPendingRequest)
+        case verify(JellyfinPendingSeerrCancellation)
     }
 
     private struct Sheet: Identifiable {
         let id = UUID()
-        let snapshot: JellyfinLocalSeriesRequestAccess.Snapshot
+        let snapshot: JellyfinLocalSeerrRequestAccess.Snapshot
         let quality: SeerrRequestQuality
     }
 
     private var scope: Scope {
-        .init(viewer: access.viewer, seriesID: access.item.id, authorizationID: access.authorizationID)
+        .init(viewer: access.viewer, itemID: access.item.id, authorizationID: access.authorizationID)
     }
 
     private var pendingRequests: [JellyfinPendingSeriesRequest] {
         (try? JSONDecoder().decode([JellyfinPendingSeriesRequest].self, from: pendingData)) ?? []
     }
 
+    private var pendingCancellations: [JellyfinPendingSeerrCancellation] {
+        (try? JSONDecoder().decode([JellyfinPendingSeerrCancellation].self, from: pendingCancellationData)) ?? []
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if access.allowsRequests, let snapshot {
+                cancellationControls(snapshot)
                 if let pending = pending(for: snapshot.owner) {
                     Button("Verify Request", systemImage: "arrow.clockwise") {
                         sheet = .init(snapshot: snapshot, quality: pending.quality)
                     }
                     .accessibilityIdentifier("detail.jellyfin.series-request.verify")
-                } else {
+                } else if snapshot.policy.title.kind == .tv {
                     ForEach(SeerrRequestQuality.allCases.filter(snapshot.policy.canRequest)) { quality in
                         Button {
                             sheet = .init(snapshot: snapshot, quality: quality)
@@ -302,6 +317,23 @@ struct JellyfinLocalSeriesRequestControl: View {
             let value = try? await access.load()
             if access.allowsRequests, scope == opening { snapshot = value }
         }
+        .task(id: cancellationIntent) {
+            if let cancellationIntent { await handleCancellation(cancellationIntent) }
+        }
+        .alert(Text(approvedCancellation?.actionTitle ?? LocalizedStringResource("Cancel Request")),
+               isPresented: Binding(get: { approvedCancellation != nil }, set: { if !$0 { approvedCancellation = nil } }),
+               presenting: approvedCancellation) { request in
+            Button("Keep Request", role: .cancel) {}
+            Button(role: .destructive) { cancellationIntent = .cancel(request) } label: { Text(request.actionTitle) }
+        } message: { request in
+            let name = snapshot?.policy.title.name ?? access.item.name
+            if request.seasons.isEmpty {
+                Text(name)
+            } else {
+                let seasons = request.seasons.sorted().map(String.init).joined(separator: ", ")
+                Text("\(name) · Seasons \(seasons)")
+            }
+        }
         .sheet(item: $sheet) { selection in
             let client = SeerrClient(server: MediaServer(session: access.viewer.session))
             SeerrRequestForm(client: client, kind: .tv, quality: selection.quality,
@@ -309,11 +341,102 @@ struct JellyfinLocalSeriesRequestControl: View {
         }
     }
 
+    @ViewBuilder
+    private func cancellationControls(_ snapshot: JellyfinLocalSeerrRequestAccess.Snapshot) -> some View {
+        if let pending = pendingCancellations.first(where: { $0.owner == snapshot.owner }) {
+            Button {
+                cancellationIntent = .verify(pending)
+            } label: {
+                if pending.quality.is4K {
+                    Label("Verify 4K Cancellation", systemImage: "arrow.clockwise")
+                } else {
+                    Label("Verify Cancellation", systemImage: "arrow.clockwise")
+                }
+            }
+            .disabled(cancellationIntent != nil)
+            .accessibilityIdentifier("detail.jellyfin.cancel-request.verify")
+        } else {
+            ForEach(access.cancellations(in: snapshot)) { request in
+                Button { cancellationIntent = .review(request) } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(request.actionTitle)
+                            if !request.seasons.isEmpty {
+                                let numbers = request.seasons.sorted().map(String.init).joined(separator: ", ")
+                                Text("Seasons \(numbers)").font(.caption)
+                            }
+                        }
+                    } icon: { Image(systemName: "xmark.circle") }
+                }
+                .disabled(cancellationIntent != nil)
+                .accessibilityIdentifier("detail.jellyfin.cancel-request.\(request.id)")
+            }
+        }
+        if let cancellationError {
+            Text(cancellationError)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("detail.jellyfin.cancel-request.unavailable")
+        }
+    }
+
+    private func handleCancellation(_ intent: CancellationIntent) async {
+        defer { if cancellationIntent == intent { cancellationIntent = nil } }
+        guard access.allowsRequests, let snapshot else { return }
+        cancellationError = nil
+        do {
+            switch intent {
+            case .review(let target):
+                try await access.prepareCancellation(target, owner: snapshot.owner)
+                guard access.allowsRequests, cancellationIntent == intent else { return }
+                approvedCancellation = target
+            case .cancel(let target):
+                try await access.prepareCancellation(target, owner: snapshot.owner)
+                guard access.allowsRequests, cancellationIntent == intent,
+                      !pendingCancellations.contains(where: { $0.owner == snapshot.owner }) else { return }
+                let pending = JellyfinPendingSeerrCancellation(owner: snapshot.owner, requestID: target.id,
+                                                              kind: target.kind.rawValue, quality: target.quality)
+                storeCancellation(pending, for: pending.owner)
+                guard pendingCancellations.contains(pending) else { throw JellyfinLocalSeerrRequestAccess.CancellationUnconfirmed() }
+                // An interrupted DELETE can still be accepted. Only read back after it has started.
+                try? await access.cancel(pending)
+                try await verifyCancellation(pending)
+            case .verify(let pending):
+                try await verifyCancellation(pending)
+            }
+        } catch is CancellationError {
+        } catch {
+            guard access.allowsRequests, cancellationIntent == intent else { return }
+            if pendingCancellations.contains(where: { $0.owner == snapshot.owner }) {
+                cancellationError = JellyfinLocalSeerrRequestAccess.CancellationUnconfirmed().localizedDescription
+            } else {
+                cancellationError = error.localizedDescription
+                if let latest = try? await access.load(recheckTitle: true), access.allowsRequests {
+                    self.snapshot = latest
+                }
+            }
+        }
+    }
+
+    private func verifyCancellation(_ pending: JellyfinPendingSeerrCancellation) async throws {
+        guard access.allowsRequests, pendingCancellations.contains(pending) else { return }
+        let latest = try await access.verifyCancellation(pending)
+        guard access.allowsRequests, pendingCancellations.contains(pending) else { return }
+        snapshot = latest
+        storeCancellation(nil, for: pending.owner)
+    }
+
+    private func storeCancellation(_ pending: JellyfinPendingSeerrCancellation?, for owner: JellyfinPendingSeriesRequest.Owner) {
+        var values = pendingCancellations.filter { $0.owner != owner }
+        if let pending { values.append(pending) }
+        if let data = try? JSONEncoder().encode(values) { pendingCancellationData = data }
+    }
+
     private func verifiedSubmission(for selection: Sheet) -> SeerrRequestForm.VerifiedSubmission {
         let owner = selection.snapshot.owner
         return .init(isCurrent: { access.allowsRequests }, hasPending: { pending(for: owner) != nil }, send: { choice in
             guard access.allowsRequests, pending(for: owner) == nil else {
-                throw JellyfinLocalSeriesRequestAccess.ReceiptUnconfirmed()
+                throw JellyfinLocalSeerrRequestAccess.ReceiptUnconfirmed()
             }
             let prepared = try await access.prepare(choice, quality: selection.quality, basedOn: selection.snapshot)
             guard access.allowsRequests, pending(for: owner) == nil else { throw CancellationError() }
@@ -330,7 +453,7 @@ struct JellyfinLocalSeriesRequestControl: View {
             }
             return try await verify(prepared)
         }, verify: {
-            guard let saved = pending(for: owner) else { throw JellyfinLocalSeriesRequestAccess.ReceiptUnconfirmed() }
+            guard let saved = pending(for: owner) else { throw JellyfinLocalSeerrRequestAccess.ReceiptUnconfirmed() }
             return try await verify(saved)
         })
     }
@@ -346,7 +469,7 @@ struct JellyfinLocalSeriesRequestControl: View {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw JellyfinLocalSeriesRequestAccess.ReceiptUnconfirmed()
+            throw JellyfinLocalSeerrRequestAccess.ReceiptUnconfirmed()
         }
     }
 

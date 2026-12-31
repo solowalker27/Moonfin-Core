@@ -222851,6 +222851,41 @@
         }
       }
     },
+    "The cancellation could not be confirmed. Review the current details.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Stornierung konnte nicht bestätigt werden. Prüfe die aktuellen Details."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo confirmar la cancelación. Revisa los detalles actuales."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’annulation n’a pas pu être confirmée. Consulte les détails actuels."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non è stato possibile confermare l’annullamento. Controlla i dettagli attuali."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャンセルを確認できませんでした。現在の詳細を確認してください。"
+          }
+        }
+      }
+    },
     "The maximum number of streams the tuner allows at once. Set to 0 for unlimited.": {
       "extractionState": "manual",
       "localizations": {
@@ -224627,6 +224662,41 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bunun için etkin bir Emby Premiere aboneliği gerekir. Emby ayarı saklar ancak Premiere etkin olana kadar kullanmaz."
+          }
+        }
+      }
+    },
+    "This request has changed. Review the current details.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Anfrage hat sich geändert. Prüfe die aktuellen Details."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta solicitud ha cambiado. Revisa los detalles actuales."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette demande a changé. Consulte les détails actuels."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa richiesta è cambiata. Controlla i dettagli attuali."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このリクエストは変更されました。現在の詳細を確認してください。"
           }
         }
       }
@@ -248648,6 +248718,41 @@
         }
       }
     },
+    "Verify 4K Cancellation": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4K-Stornierung prüfen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificar cancelación en 4K"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier l’annulation 4K"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifica l’annullamento in 4K"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4Kのキャンセルを確認"
+          }
+        }
+      }
+    },
     "Verify Calendar Publish": {
       "extractionState": "manual",
       "localizations": {
@@ -248679,6 +248784,41 @@
           "stringUnit": {
             "state": "translated",
             "value": "カレンダーフィルターの公開を確認"
+          }
+        }
+      }
+    },
+    "Verify Cancellation": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stornierung prüfen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificar cancelación"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier l’annulation"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifica l’annullamento"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャンセルを確認"
           }
         }
       }

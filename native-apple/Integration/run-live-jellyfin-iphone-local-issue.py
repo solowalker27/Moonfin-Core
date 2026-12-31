@@ -32,6 +32,8 @@ WATCHLIST_UI = ("MoonfinNativeUITests/JellyfinDetailSectionsUITests/"
                 "testStockJellyfinLocalWatchlistChangesOnlyExactTitlesAndVerifiesAnUncertainWrite")
 SERIES_REQUEST_UI = ("MoonfinNativeUITests/JellyfinDetailSectionsUITests/"
                      "testStockJellyfinLocalSeriesRequestsOnlyTheChosenUncoveredSeasonAndVerifiesOnce")
+CANCELLATION_UI = ("MoonfinNativeUITests/JellyfinDetailSectionsUITests/"
+                   "testStockJellyfinLocalDetailsCancelsOnlyStillPendingOwnedSeerrRequests")
 
 
 def media(root):
@@ -305,8 +307,80 @@ class SeriesRequestRelay(Relay):
         return super().companion(path)
 
 
+class LocalCancellationRelay(Relay):
+    def exchange(self):
+        route = urlsplit(self.path)
+        if route.path == CONTROL + "approve-local-request":
+            if self.command != "POST" or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+                return self.reply(404)
+            with self.server.lock:
+                self.server.pending_requests[141]["status"] = 2
+                self.server.stale_series_summary = True
+                return self.reply(200, json.dumps(self.server.receipt).encode())
+        return super().exchange()
+
+    do_GET = exchange
+    do_POST = exchange
+    do_DELETE = exchange
+
+    def companion(self, path):
+        fixture = self.server
+        stock = fixture.stock
+        movie_path = f"/movie/{MOVIE_TMDB}"
+        series_path = f"/tv/{SERIES_TMDB}"
+        with fixture.lock:
+            if self.command == "GET" and path == "/auth/me":
+                return self.reply(200, json.dumps({"id": SEERR_USER, "permissions": 0}).encode())
+            if self.command == "GET" and path in (movie_path, series_path):
+                if fixture.fail_cancellation_readback == path:
+                    fixture.fail_cancellation_readback = None
+                    fixture.receipt["refusedCancellationReadbacks"] += 1
+                    return self.reply(503)
+                movie = path == movie_path
+                library_id = stock["movie" if movie else "series"]
+                requests = [dict(value) for value in fixture.pending_requests.values()
+                            if value["type"] == ("movie" if movie else "tv")]
+                if fixture.stale_series_summary:
+                    for request in requests:
+                        if request["id"] == 141:
+                            request["status"] = 1
+                payload = {"id": MOVIE_TMDB if movie else SERIES_TMDB, "mediaType": "movie" if movie else "tv",
+                           "title" if movie else "name": DETAIL["MOVIE" if movie else "SERIES"],
+                           "onUserWatchlist": False, "mediaInfo": {"id": MEDIA_ID, "status": 5 if movie else 4,
+                           "status4k": 2, "jellyfinMediaId": library_id, "requests": requests}}
+                return self.reply(200, json.dumps(payload).encode())
+            if path.startswith("/request/"):
+                request_id = path.rsplit("/", 1)[-1]
+                if request_id.isdigit() and int(request_id) in fixture.pending_requests:
+                    identifier = int(request_id)
+                    record = fixture.pending_requests[identifier]
+                    if self.command == "GET":
+                        fixture.receipt["cancellationChecks"].append({"id": identifier, "status": record["status"]})
+                        if identifier == 141 and record["status"] == 2:
+                            fixture.stale_series_summary = False
+                        return self.reply(200, json.dumps(record).encode())
+                    if self.command == "DELETE" and identifier in (142, 143) and record["status"] == 1:
+                        del fixture.pending_requests[identifier]
+                        fixture.receipt["cancellationDeletes"].append(identifier)
+                        fixture.receipt["remainingRequests"] = sorted(fixture.pending_requests)
+                        if identifier == 142:
+                            fixture.fail_cancellation_readback = movie_path
+                            return self.reply(503)
+                        return self.reply(200, b"{}")
+                if self.command == "DELETE":
+                    fixture.receipt["writes"].append("Unexpected cancellation " + request_id)
+                    return self.reply(422)
+        return super().companion(path)
+
+
 def signed_run(args, origin, stock, password):
-    handler = SeriesRequestRelay if args.series_request else WatchlistRelay if args.watchlist else Relay
+    handler = Relay
+    if args.cancellation:
+        handler = LocalCancellationRelay
+    elif args.series_request:
+        handler = SeriesRequestRelay
+    elif args.watchlist:
+        handler = WatchlistRelay
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
         relay.upstream = urlsplit(origin)
         relay.viewer_id = stock["viewer"]
@@ -315,7 +389,7 @@ def signed_run(args, origin, stock, password):
         relay.released = Event()
         relay.tokens = set()
         relay.fixture_key = secrets.token_urlsafe(24)
-        relay.can_report = not (args.watchlist or args.series_request)
+        relay.can_report = not (args.watchlist or args.series_request or args.cancellation)
         relay.receipt = dict(reads=[], reports=[], wrongViewer=0, transport=[], writes=[])
         if args.watchlist:
             relay.membership = set()
@@ -325,14 +399,36 @@ def signed_run(args, origin, stock, password):
             relay.remaining_quota = 1
             relay.fail_series_readback = False
             relay.receipt.update(seriesWrites=[], quotaReads=[], seriesReadbacks=[], refusedSeriesReadbacks=0)
+        if args.cancellation:
+            def pending(identifier, kind, owner, ultra, seasons):
+                movie = kind == "movie"
+                return {"id": identifier, "type": kind, "status": 1, "is4k": ultra,
+                        "requestedBy": {"id": owner, "permissions": 0},
+                        "seasons": [{"seasonNumber": index} for index in seasons],
+                        "media": {"tmdbId": MOVIE_TMDB if movie else SERIES_TMDB,
+                                  "status": 5 if movie else 4, "status4k": 2}}
+            relay.pending_requests = {
+                141: pending(141, "tv", SEERR_USER, False, [2]),
+                142: pending(142, "movie", SEERR_USER, True, []),
+                143: pending(143, "tv", SEERR_USER, False, [3]),
+                144: pending(144, "movie", 99, True, []),
+                145: pending(145, "tv", 99, False, [4]),
+            }
+            relay.fail_cancellation_readback = None
+            relay.stale_series_summary = False
+            relay.receipt.update(cancellationChecks=[], cancellationDeletes=[], refusedCancellationReadbacks=0,
+                                 remainingRequests=sorted(relay.pending_requests))
         worker = Thread(target=relay.serve_forever, daemon=True)
         worker.start()
         data = dict(URL=f"http://127.0.0.1:{relay.server_port}", USER=VIEWER, PASSWORD=password,
                     KEY=relay.fixture_key, STOCK=json.dumps(stock))
-        profile = "SERIES_REQUEST" if args.series_request else "WATCHLIST" if args.watchlist else "ISSUE"
+        profile = ("CANCELLATION" if args.cancellation else "SERIES_REQUEST" if args.series_request
+                   else "WATCHLIST" if args.watchlist else "ISSUE")
         env = dict(os.environ, **{f"TEST_RUNNER_MOONFIN_JELLYFIN_LOCAL_{profile}_{key}": value
                                 for key, value in data.items()})
-        if args.series_request:
+        if args.cancellation:
+            selectors = [CANCELLATION_UI]
+        elif args.series_request:
             selectors = [SERIES_REQUEST_UI]
         else:
             selectors = [WATCHLIST_UI] if args.watchlist else ([UI] if args.ui_only else [UNIT, UI])
@@ -347,7 +443,11 @@ def signed_run(args, origin, stock, password):
             result = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "summary",
                                                          "--path", str(args.result_bundle)]))
             assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(selectors), 0, 0)
-            if args.series_request:
+            if args.cancellation:
+                assert relay.receipt["cancellationDeletes"] == [142, 143]
+                assert relay.receipt["remainingRequests"] == [141, 144, 145]
+                assert relay.receipt["refusedCancellationReadbacks"] == 1 and not relay.receipt["reports"]
+            elif args.series_request:
                 assert relay.receipt["seriesWrites"] == [
                     {"mediaId": SERIES_TMDB, "mediaType": "tv", "is4k": False, "seasons": [3]},
                 ]
@@ -379,6 +479,7 @@ def main():
     scenarios = parser.add_mutually_exclusive_group()
     scenarios.add_argument("--watchlist", action="store_true", help="Run the local Details Watchlist workflow.")
     scenarios.add_argument("--series-request", action="store_true", help="Run the local Details Series request workflow.")
+    scenarios.add_argument("--cancellation", action="store_true", help="Verify owned cancellation from local Details.")
     args = parser.parse_args()
     if args.device and (args.derived_data is None or args.result_bundle is None or args.result_bundle.exists()):
         parser.error("Supply derived data and a fresh result bundle for the signed iPhone workflow.")

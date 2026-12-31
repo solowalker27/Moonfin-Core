@@ -439,6 +439,147 @@ final class JellyfinDetailSectionsUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinLocalDetailsCancelsOnlyStillPendingOwnedSeerrRequests() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_JELLYFIN_LOCAL_CANCELLATION_"
+        guard let address = env[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let username = env[prefix + "USER"], let password = env[prefix + "PASSWORD"],
+              let key = env[prefix + "KEY"], let stockData = env[prefix + "STOCK"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the stock Jellyfin and explicit Seerr cancellation fixture.")
+        }
+        struct Stock: Decodable { let movies, shows, movie, series: String }
+        struct Trace: Decodable {
+            struct Check: Decodable { let id, status: Int }
+            let cancellationChecks: [Check]
+            let cancellationDeletes, remainingRequests: [Int]
+            let refusedCancellationReadbacks, wrongViewer: Int
+            let transport, writes: [String]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: stockData)
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ element: XCUIElement) {
+            for _ in 0..<7 where !element.isHittable { app.swipeUp() }
+            for _ in 0..<7 where !element.isHittable { app.swipeDown() }
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+            element.tap()
+        }
+        func trace(_ action: String = "state") async throws -> Trace {
+            var request = URLRequest(url: origin.appending(path: "fixture/local-issue/" + action))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if action != "state" { request.httpMethod = "POST" }
+            let (bytes, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Trace.self, from: bytes)
+        }
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item.\(id)"].firstMatch }
+        func cancel(_ id: Int) -> XCUIElement { app.buttons["detail.jellyfin.cancel-request.\(id)"].firstMatch }
+        func title(_ label: String) -> XCUIElement { app.staticTexts[label].firstMatch }
+        func back() { tap(app.navigationBars.buttons["BackButton"].firstMatch) }
+        func openLibrary(_ id: String, _ label: String) {
+            tap(app.descendants(matching: .any)["catalog.library.\(id)"].firstMatch)
+            XCTAssertTrue(app.navigationBars[label].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func openConfirmation(_ id: Int, title: String) -> XCUIElement {
+            let button = cancel(id)
+            XCTAssertTrue(button.waitForExistence(timeout: 10), app.debugDescription)
+            tap(button)
+            let alert = app.alerts[title].firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+            return alert
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        let notNow = app.sheets["Save Password?"].firstMatch.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 3) { tap(notNow) }
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        let collapsed = app.tabBars.buttons.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+        if !libraries.isHittable, collapsed.isHittable { collapsed.tap() }
+        tap(libraries)
+
+        openLibrary(stock.movies, "Harbor Films")
+        tap(card(stock.movie))
+        XCTAssertTrue(title("Harbor Lantern").waitForExistence(timeout: 8))
+        var dialog = openConfirmation(142, title: "Cancel 4K Request")
+        let reviewed = try await trace()
+        XCTAssertEqual(reviewed.cancellationChecks.map(\.id), [142])
+        XCTAssertEqual(reviewed.cancellationChecks.map(\.status), [1])
+        XCTAssertFalse(cancel(144).exists)
+        tap(dialog.buttons["Keep Request"].firstMatch)
+        XCTAssertTrue(dialog.waitForNonExistence(timeout: 5))
+        let kept = try await trace()
+        XCTAssertTrue(kept.cancellationDeletes.isEmpty)
+
+        dialog = openConfirmation(142, title: "Cancel 4K Request")
+        tap(dialog.buttons["Cancel 4K Request"].firstMatch)
+        let verify = app.buttons["detail.jellyfin.cancel-request.verify"].firstMatch
+        XCTAssertTrue(verify.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<40 {
+            if verify.isEnabled { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertTrue(verify.isEnabled, app.debugDescription)
+        let uncertain = try await trace()
+        XCTAssertEqual(uncertain.cancellationDeletes, [142])
+        XCTAssertEqual(uncertain.refusedCancellationReadbacks, 1)
+        back()
+        XCTAssertTrue(app.navigationBars["Harbor Films"].waitForExistence(timeout: 8))
+        tap(card(stock.movie))
+        XCTAssertTrue(title("Harbor Lantern").waitForExistence(timeout: 8))
+        XCTAssertTrue(verify.waitForExistence(timeout: 10), "An uncertain cancellation is retained across Details visits.")
+        XCTAssertFalse(cancel(142).exists)
+        tap(verify)
+        XCTAssertTrue(verify.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(title("Harbor Lantern").exists)
+        back()
+        back()
+
+        openLibrary(stock.shows, "Harbor Shows")
+        tap(card(stock.series))
+        XCTAssertTrue(title("Harbor Series").waitForExistence(timeout: 8))
+        XCTAssertTrue(cancel(141).waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["detail.jellyfin.series-request.hd"].exists,
+                       "Revoked new-request permission does not hide cancellation.")
+        XCTAssertFalse(cancel(145).exists)
+
+        dialog = openConfirmation(141, title: "Cancel Request")
+        XCTAssertTrue(dialog.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "2")).firstMatch.exists)
+        _ = try await trace("approve-local-request")
+        tap(dialog.buttons["Cancel Request"].firstMatch)
+        let unavailable = app.staticTexts["detail.jellyfin.cancel-request.unavailable"].firstMatch
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(cancel(141).waitForNonExistence(timeout: 8))
+        let stale = try await trace()
+        XCTAssertEqual(stale.cancellationChecks.filter { $0.id == 141 }.map(\.status), [1, 2])
+        XCTAssertEqual(stale.cancellationDeletes, [142])
+
+        dialog = openConfirmation(143, title: "Cancel Request")
+        tap(dialog.buttons["Cancel Request"].firstMatch)
+        XCTAssertTrue(cancel(143).waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(verify.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(title("Harbor Series").exists)
+        back()
+        XCTAssertTrue(app.navigationBars["Harbor Shows"].waitForExistence(timeout: 8))
+
+        let final = try await trace()
+        XCTAssertEqual(final.cancellationDeletes, [142, 143])
+        XCTAssertEqual(final.remainingRequests, [141, 144, 145])
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertTrue(final.transport.isEmpty && final.writes.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinHidesExactDetailsSectionsAndReviewRequests() async throws {
         let env = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_JELLYFIN_DETAIL_SECTIONS_"

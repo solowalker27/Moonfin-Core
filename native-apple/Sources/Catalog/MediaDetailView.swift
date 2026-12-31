@@ -498,9 +498,9 @@ struct MediaDetailView: View {
         }
     }
 
-    @ViewBuilder private var localSeriesRequestAction: some View {
-        if let lookup = localIssueLookup, lookup.itemType == "Series", let proof = verifiedDetailTitle {
-            JellyfinLocalSeriesRequestControl(access: .init(viewer: lookup.viewer, item: proof.item,
+    @ViewBuilder private var localSeerrRequestActions: some View {
+        if let lookup = localIssueLookup, ["Movie", "Series"].contains(lookup.itemType), let proof = verifiedDetailTitle {
+            JellyfinLocalSeerrRequestControl(access: .init(viewer: lookup.viewer, item: proof.item,
                                                             authorizationID: lookup.seerrRevision) {
                 localIssueLookup == lookup
             })
@@ -1520,7 +1520,7 @@ struct MediaDetailView: View {
                     #if os(iOS)
                     localIssueAction
                     localSeerrWatchlistAction
-                    localSeriesRequestAction
+                    localSeerrRequestActions
                     #endif
                 }
                 .padding(.horizontal, CatalogLayout.inset)
@@ -1721,7 +1721,7 @@ struct MediaDetailView: View {
         #if os(iOS)
         localIssueAction
         localSeerrWatchlistAction
-        localSeriesRequestAction
+        localSeerrRequestActions
         if let scope = phonePreplayTrackScope, let details = premiereSourceDetails {
             JellyfinPhonePreplayTrackPicker(kind: .audio, sourceID: scope.sourceID, tracks: details.audio,
                                            isCurrent: { phonePreplayTrackScope == scope },

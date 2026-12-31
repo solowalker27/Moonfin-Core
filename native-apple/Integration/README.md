@@ -1066,6 +1066,8 @@ Pass `--watchlist` for the focused iPhone action in local Jellyfin Details. It u
 
 Pass `--series-request` to verify Request More in local iPhone Series Details. Disposable stock Jellyfin supplies the exact Series identity, and the explicit Seerr contract supplies separate HD and 4K eligibility, current quota, and one selected-season request. Verification checks the current owner and exact seasons after an interrupted receipt, with no repeat submission or playback.
 
+Pass `--cancellation` to verify deliberate cancellation from local iPhone Movie and Series Details. The stock Jellyfin fixture supplies the authorized titles, and the explicit Seerr contract supplies current owned and peer requests. The signed check exercises confirmation, a pending request that becomes approved, one cancellation per confirmed target, and read-only recovery after reopening a Movie with an interrupted cancellation.
+
 ## Jellyfin BoxSet missing movies fixture
 
 Run \`python3 native-apple/Integration/run-live-jellyfin-iphone-boxset-missing.py --receipt RECEIPT\` for the disposable stock BoxSet membership probe. Supply an iPhone simulator UDID, fresh \`--derived-data\` and \`--result-bundle\` paths for the two focused signed hosted and UI checks. Actual Jellyfin returns the authorized local members across two pages. An explicit Seerr contract verifies the opt-in request confirmation for the exact missing movie and the profile’s visibility control.

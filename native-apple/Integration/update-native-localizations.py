@@ -105,6 +105,34 @@ WRONG_CONTEXT_TRANSLATIONS = {
     },
 }
 NATIVE_TRANSLATIONS = {
+    "Verify Cancellation": {
+        "de": "Stornierung prüfen",
+        "es": "Verificar cancelación",
+        "fr": "Vérifier l’annulation",
+        "it": "Verifica l’annullamento",
+        "ja": "キャンセルを確認",
+    },
+    "Verify 4K Cancellation": {
+        "de": "4K-Stornierung prüfen",
+        "es": "Verificar cancelación en 4K",
+        "fr": "Vérifier l’annulation 4K",
+        "it": "Verifica l’annullamento in 4K",
+        "ja": "4Kのキャンセルを確認",
+    },
+    "This request has changed. Review the current details.": {
+        "de": "Diese Anfrage hat sich geändert. Prüfe die aktuellen Details.",
+        "es": "Esta solicitud ha cambiado. Revisa los detalles actuales.",
+        "fr": "Cette demande a changé. Consulte les détails actuels.",
+        "it": "Questa richiesta è cambiata. Controlla i dettagli attuali.",
+        "ja": "このリクエストは変更されました。現在の詳細を確認してください。",
+    },
+    "The cancellation could not be confirmed. Review the current details.": {
+        "de": "Die Stornierung konnte nicht bestätigt werden. Prüfe die aktuellen Details.",
+        "es": "No se pudo confirmar la cancelación. Revisa los detalles actuales.",
+        "fr": "L’annulation n’a pas pu être confirmée. Consulte les détails actuels.",
+        "it": "Non è stato possibile confermare l’annullamento. Controlla i dettagli attuali.",
+        "ja": "キャンセルを確認できませんでした。現在の詳細を確認してください。",
+    },
     "Verify Request": {
         "de": "Anfrage prüfen",
         "es": "Verificar solicitud",
