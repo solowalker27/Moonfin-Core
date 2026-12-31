@@ -2375,6 +2375,9 @@ struct MoonfinLibraryShell: View {
         var item = item
         let edition = OfflineDownloadEdition(item: item)
         let downloadFileItemID = quality == .original ? edition.fileItemID : nil
+        let mobileBitmapSource = UIDevice.current.userInterfaceIdiom == .phone && session?.kind == .jellyfin && quality == .mobile360p
+            ? item.canonicalMobileBitmapSource : nil
+        if let mobileBitmapSource { item.preferredMediaSourceID = mobileBitmapSource.id }
         if quality == .original {
             item.preferredMediaSourceID = edition.mediaSourceID
             if UIDevice.current.userInterfaceIdiom == .phone, session?.kind == .jellyfin,
@@ -2394,11 +2397,13 @@ struct MoonfinLibraryShell: View {
                     return
                 }
                 request = try MediaServer(session: session).downloadRequest(for: item.id, mediaSourceID: item.preferredMediaSourceID,
-                                                                            quality: quality, downloadFileItemID: downloadFileItemID)
+                                                                            quality: quality, downloadFileItemID: downloadFileItemID,
+                                                                            jellyfinMobileSubtitlesSeparate: mobileBitmapSource != nil)
             } else {
                 throw URLError(.fileDoesNotExist)
             }
-            saveDownload(item, request: request, quality: quality, useBackgroundTransfer: true, downloadFileItemID: downloadFileItemID)
+            saveDownload(item, request: request, quality: quality, useBackgroundTransfer: true, downloadFileItemID: downloadFileItemID,
+                         jellyfinMobileSubtitlesSeparate: mobileBitmapSource != nil)
         } catch {
             downloads.error = error.localizedDescription
         }
@@ -2432,7 +2437,8 @@ struct MoonfinLibraryShell: View {
 
     private func saveDownload(_ item: MediaItem, request: URLRequest, quality: OfflineDownloadQuality,
                               useBackgroundTransfer: Bool, chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil,
-                              estimatedBytes: Int64? = nil, downloadFileItemID: String? = nil) {
+                              estimatedBytes: Int64? = nil, downloadFileItemID: String? = nil,
+                              jellyfinMobileSubtitlesSeparate: Bool = false) {
         let estimate = estimatedBytes ?? DownloadStoragePolicy.estimate(
             runtimeTicks: item.runtimeTicks, sources: item.mediaSources ?? [], sourceID: item.preferredMediaSourceID,
             quality: quality
@@ -2447,7 +2453,8 @@ struct MoonfinLibraryShell: View {
                 productionYear: item.productionYear, officialRating: item.officialRating,
                 overview: session?.kind == .jellyfin && item.type == "Episode" ? item.overview : nil
             ),
-            estimatedBytes: estimate, downloadFileItemID: downloadFileItemID
+            estimatedBytes: estimate, downloadFileItemID: downloadFileItemID,
+            jellyfinMobileSubtitlesSeparate: jellyfinMobileSubtitlesSeparate
         )
     }
 

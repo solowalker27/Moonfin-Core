@@ -1879,6 +1879,256 @@ final class OfflineDownloadEditionUITests: XCTestCase {
 
     // test/offline/download_subtitle_repair_test.dart verifies the exact selected-source PGS sidecar request.
     @MainActor
+    func testStockMobileDownloadRendersTheExactEmbeddedPGSOffline() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_MOBILE_PGS_KEY"] else {
+            throw XCTSkip("Run the signed stock Jellyfin Mobile PGS fixture.")
+        }
+        continueAfterFailure = false
+        executionTimeAllowance = 360
+
+        struct Receipt: Decodable {
+            struct Movie: Decodable {
+                let item: String
+                let title: String
+                let source: String
+                let bitmap: Int
+                let text: Int
+                let caption: String
+                let bitmapRoute: String
+            }
+            struct Saved: Decodable { let item: String; let source: String?; let captions: [Int] }
+            struct Download: Decodable {
+                let item: String
+                let source: String?
+                let subtitles: String?
+                let width: String?
+                let status: Int
+                let authorized: Bool
+            }
+            struct CaptionRead: Decodable { let path: String; let status: Int; let authorized: Bool }
+            struct OfflineRequest: Decodable {
+                let method: String
+                let endpoint: String
+                let forwarded: Bool
+            }
+            let assets: [Movie]
+            let saved: [Saved]
+            let downloads: [Download]
+            let captionReads: [CaptionRead]
+            let offline: Bool
+            let offlineRequests: [OfflineRequest]
+            let shellRefreshEndpoints: [String]
+            let onlinePlaybackReports: [String]
+        }
+
+        func stock(_ offline: Bool = false) async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: offline ? "fixture/mobile-pgs-offline" : "fixture/mobile-pgs-state"))
+            request.httpMethod = offline ? "POST" : "GET"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func waitForStock(_ description: String, after predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(85)
+            var latest = try await stock()
+            while !predicate(latest), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(220))
+                latest = try await stock()
+            }
+            XCTAssertTrue(predicate(latest), description)
+            return latest
+        }
+
+        let initial = try await stock()
+        XCTAssertEqual(initial.assets.count, 2)
+        let good = try XCTUnwrap(initial.assets.first)
+        let refused = try XCTUnwrap(initial.assets.last)
+        XCTAssertEqual(good.bitmap, refused.bitmap)
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
+                               "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "0", "-resumePlayback", "YES",
+                               "-detailStyleDefault", "native", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        let home = app.navigationBars["Home"]
+        if !home.waitForExistence(timeout: 4) {
+            let savedViewer = try XCTUnwrap(environment["MOONFIN_MOBILE_PGS_VIEWER"])
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", savedViewer + ",")).firstMatch
+            tap(row, in: app)
+        }
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        selectTab("Settings", in: app)
+        let reporting = app.switches["settings.downloads.reportActivity"].firstMatch
+        if !reporting.exists {
+            let downloadsSettings = app.buttons["settings.downloads"].firstMatch
+            for _ in 0..<9 where !downloadsSettings.isHittable { app.swipeUp() }
+            tap(downloadsSettings, in: app)
+        }
+        XCTAssertTrue(reporting.waitForExistence(timeout: 8), app.debugDescription)
+        // Isolate real playback reporting from the optional dashboard entries for the conversions.
+        if reporting.value as? String != "0" {
+            let control = reporting.switches.firstMatch
+            if control.exists { tap(control, in: app) }
+            else { reporting.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+        }
+        XCTAssertEqual(reporting.value as? String, "0", app.debugDescription)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+
+        func download(_ movie: Receipt.Movie, replacingSearch: Bool = false) {
+            if !replacingSearch { selectTab("Search", in: app) }
+            let search = app.searchFields.firstMatch
+            tap(search, in: app)
+            let clear = search.buttons["Clear text"].firstMatch
+            if clear.isHittable { clear.tap() }
+            let entry = search.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5))
+            entry.tap()
+            if !app.keyboards.firstMatch.waitForExistence(timeout: 3) { entry.tap() }
+            search.typeText(movie.title)
+            tap(app.buttons["catalog.item.\(movie.item)"].firstMatch, in: app)
+            let details = app.buttons["detail.quickLook.fullDetails"].firstMatch
+            if details.waitForExistence(timeout: 2), details.isHittable { tap(details, in: app) }
+            let downloadAction = app.buttons["detail.download"].firstMatch
+            for _ in 0..<5 where !downloadAction.isHittable { app.swipeUp() }
+            tap(downloadAction, in: app)
+            tap(app.buttons["Mobile (360p)"].firstMatch, in: app)
+            let back = app.navigationBars.buttons["BackButton"].firstMatch
+            let quickLookClose = app.buttons["detail.quickLook.close"].firstMatch
+            if back.isHittable { tap(back, in: app) }
+            if quickLookClose.isHittable { tap(quickLookClose, in: app) }
+        }
+
+        download(good)
+        _ = try await waitForStock("The exact Mobile movie must store both the embedded bitmap and independent text.") { state in
+            state.saved.contains { $0.item == good.item && $0.source == good.source && Set($0.captions) == [good.bitmap, good.text] }
+                && state.captionReads.contains { $0.path == good.bitmapRoute && $0.authorized && $0.status == 200 }
+        }
+        download(refused, replacingSearch: true)
+        let completed = try await waitForStock("A denied exact bitmap must leave its usable Mobile video and text.") { state in
+            state.saved.contains { $0.item == refused.item && $0.source == refused.source && $0.captions == [refused.text] }
+                && state.captionReads.contains { $0.path == refused.bitmapRoute && $0.authorized && $0.status == 403 }
+        }
+        let actualTransfers = completed.downloads.filter { $0.status == 200 }
+        XCTAssertEqual(Set(actualTransfers.map(\.item)), [good.item, refused.item])
+        XCTAssertTrue(actualTransfers.allSatisfy { $0.authorized && $0.item == $0.source && $0.subtitles == "-1" && $0.width == "640" })
+        XCTAssertTrue(completed.onlinePlaybackReports.isEmpty)
+
+        let closeSearch = app.navigationBars.buttons["Close"].firstMatch
+        if closeSearch.isHittable { closeSearch.tap() }
+        selectTab("Downloads", in: app)
+        let goodRow = app.buttons["downloads.item.\(good.item)"].firstMatch
+        let refusedRow = app.buttons["downloads.item.\(refused.item)"].firstMatch
+        XCTAssertTrue(goodRow.waitForExistence(timeout: 10) && refusedRow.exists, app.debugDescription)
+        let gated = try await stock(true)
+        XCTAssertTrue(gated.offline)
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60))
+        let timeline = app.buttons["playback.timeline.open"].firstMatch
+        let menu = app.buttons["playback.externalSubtitles"].firstMatch
+        let image = app.images["playback.subtitleBitmap"].firstMatch
+        let text = app.staticTexts["playback.subtitleText"].firstMatch
+
+        func tapControl(_ control: XCUIElement) {
+            if !control.waitForExistence(timeout: 2) || !control.isHittable { picture.tap() }
+            tap(control, in: app)
+        }
+        func pausedClock() -> Int {
+            tapControl(timeline)
+            let label = app.staticTexts["playback.timeline.elapsed"]
+            XCTAssertTrue(label.waitForExistence(timeout: 5), app.debugDescription)
+            let values = label.label.split(separator: ":").compactMap { Int($0) }
+            XCTAssertFalse(values.isEmpty)
+            tap(app.buttons["Done"].firstMatch, in: app)
+            return values.reduce(0) { $0 * 60 + $1 }
+        }
+        func jump(to position: CGFloat) {
+            tapControl(timeline)
+            let slider = app.sliders["Playback Position"].firstMatch
+            XCTAssertTrue(slider.waitForExistence(timeout: 5))
+            slider.adjust(toNormalizedSliderPosition: position / 17)
+            tap(app.buttons["Jump to Position"].firstMatch, in: app)
+            XCTAssertTrue(app.navigationBars["Playback Timeline"].waitForNonExistence(timeout: 6), app.debugDescription)
+        }
+        func chooseText(_ item: Receipt.Movie) {
+            tapControl(menu)
+            let exact = app.buttons["playback.captions.primary.external.\(item.text)"].firstMatch
+            let named = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "English")).firstMatch
+            tap(exact.exists ? exact : named, in: app)
+            XCTAssertTrue(text.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(text.label, item.caption)
+        }
+
+        tap(goodRow, in: app)
+        tapControl(app.buttons["Pause"].firstMatch)
+        jump(to: 3.75)
+        let clock = pausedClock()
+        XCTAssertTrue((3...4).contains(clock))
+        chooseText(good)
+        XCTAssertEqual(pausedClock(), clock)
+        tapControl(menu)
+        let exactBitmap = app.buttons["playback.captions.primary.external.\(good.bitmap)"].firstMatch
+        let namedBitmap = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "PGS")).firstMatch
+        tap(exactBitmap.exists ? exactBitmap : namedBitmap, in: app)
+        XCTAssertTrue(image.waitForExistence(timeout: 8), app.debugDescription)
+        let drawn = try await waitsForBitmap(drawn: true)
+        XCTAssertTrue(drawn)
+        XCTAssertFalse(text.exists)
+        XCTAssertEqual(pausedClock(), clock)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Exact embedded PGS pixels on the saved Jellyfin Mobile MP4"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        jump(to: 11.6)
+        XCTAssertTrue(image.waitForNonExistence(timeout: 6))
+        XCTAssertTrue((11...12).contains(pausedClock()))
+        jump(to: 3.75)
+        XCTAssertTrue(image.waitForExistence(timeout: 6))
+        let returnedClock = pausedClock()
+        XCTAssertTrue((3...4).contains(returnedClock))
+        tapControl(menu)
+        tap(app.buttons["Off"].firstMatch, in: app)
+        XCTAssertTrue(image.waitForNonExistence(timeout: 6))
+        let cleared = try await waitsForBitmap(drawn: false)
+        XCTAssertTrue(cleared)
+        XCTAssertEqual(pausedClock(), returnedClock)
+        let beforeClose = try await stock()
+        XCTAssertTrue(beforeClose.offlineRequests.isEmpty)
+        tapControl(app.playerCloseControl)
+        XCTAssertTrue(goodRow.waitForExistence(timeout: 8))
+        let afterClose = try await waitForStock("Closing playback refreshes the existing Home catalog.") { !$0.offlineRequests.isEmpty }
+        func assertOnlyBlockedHomeRefresh(_ state: Receipt) {
+            for request in state.offlineRequests {
+                XCTAssertFalse(request.forwarded, request.endpoint)
+                XCTAssertEqual(request.method, "GET", request.endpoint)
+                XCTAssertTrue(state.shellRefreshEndpoints.contains(request.endpoint), request.endpoint)
+            }
+            XCTAssertTrue(state.onlinePlaybackReports.isEmpty)
+        }
+        assertOnlyBlockedHomeRefresh(afterClose)
+
+        tap(refusedRow, in: app)
+        tapControl(app.buttons["Pause"].firstMatch)
+        jump(to: 5.25)
+        let refusedClock = pausedClock()
+        XCTAssertTrue((4...6).contains(refusedClock), "The refused Movie must reach its authored text cue at the source clock, got \(refusedClock).")
+        chooseText(refused)
+        XCTAssertEqual(pausedClock(), refusedClock)
+        tapControl(menu)
+        XCTAssertFalse(app.buttons["playback.captions.primary.external.\(refused.bitmap)"].exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "PGS")).firstMatch.exists)
+        tap(app.buttons["Off"].firstMatch, in: app)
+        let playable = try await waitsForBitmap(drawn: false)
+        XCTAssertTrue(playable, "An extraction refusal must preserve the playable, unburned Mobile MP4.")
+        tapControl(app.playerCloseControl)
+        XCTAssertTrue(refusedRow.waitForExistence(timeout: 8))
+        let final = try await stock()
+        XCTAssertTrue(final.offline)
+        assertOnlyBlockedHomeRefresh(final)
+    }
+
+    @MainActor
     func testStockAlternatePGSRepairsAndRendersOfflineAtTheSavedClock() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",

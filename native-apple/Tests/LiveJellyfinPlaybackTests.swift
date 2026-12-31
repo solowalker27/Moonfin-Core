@@ -463,6 +463,28 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
         XCTAssertNil(playback.subtitleText)
     }
 
+    @MainActor
+    func testSeedStockMobileBitmapViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_EDITION_URL"], let origin = URL(string: address), origin.host() == "127.0.0.1",
+              let owner = environment["MOONFIN_MOBILE_PGS_OWNER"] else {
+            throw XCTSkip("Seed only the disposable stock Jellyfin Mobile PGS viewer.")
+        }
+        let username = try XCTUnwrap(environment["MOONFIN_EDITION_USER"])
+        let password = try XCTUnwrap(environment["MOONFIN_EDITION_PASSWORD"])
+        let defaults = UserDefaults.standard
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let session = try await MediaServer.signIn(baseURL: origin, kind: .jellyfin, username: username,
+                                                   password: password, deviceID: accounts.deviceID)
+        XCTAssertEqual(session.userID, owner)
+        XCTAssertEqual(session.userName, username)
+        try AccountKeychain().save([session])
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(AccountStartupBehavior.lastUsed.rawValue, forKey: "startupAccountBehavior")
+        defaults.set(session.accountID, forKey: "activeAccount")
+    }
+
     // test/offline/download_subtitle_repair_test.dart and the embedded text extraction rules in download_service.dart.
     // test/offline/download_subtitle_repair_test.dart keeps an existing sidecar and requests the exact missing PGS stream.
     @MainActor

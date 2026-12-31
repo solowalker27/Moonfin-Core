@@ -141,6 +141,23 @@ struct DownloadedJellyfinSecondarySubtitles {
     }
 }
 
+extension MediaItem {
+    var canonicalMobileBitmapSource: Source? {
+        guard type == "Movie", !isAudiobook, let runtimeTicks, runtimeTicks > 0,
+              let mediaSources, mediaSources.count == 1, let source = mediaSources.first,
+              source.id == id, preferredMediaSourceID == nil || preferredMediaSourceID == source.id,
+              source.container?.lowercased() == "mkv", let info = source.mediaInformation,
+              info.tracks.filter({ $0.kind == .video }).count == 1,
+              let video = info.tracks.first(where: { $0.kind == .video }), video.codec == "H.264",
+              let width = video.width, width >= 640, let height = video.height, height > 0,
+              info.tracks.filter({ $0.kind == .audio }).count == 1,
+              let audio = info.tracks.first(where: { $0.kind == .audio }), audio.codec == "AAC",
+              let channels = audio.channels, (1...2).contains(channels),
+              source.subtitleStreams?.embeddedPGS.isEmpty == false else { return nil }
+        return source
+    }
+}
+
 struct OfflineSubtitleSource {
     let id: String
     let tracks: [PlaybackSubtitleTrack]
@@ -179,16 +196,27 @@ struct OfflineSubtitleClient {
                                   localFile == fileFolder.appendingPathComponent(download.fileName) {
             await MainActor.run { UIDevice.current.userInterfaceIdiom == .phone }
         } else { false }
-        let exact = if canBindSecondary { try? await exactEpisode(id) } else { nil as MediaItem? }
+        let exact = if canBindSecondary { try? await exactItem(id, type: "Episode") } else { nil as MediaItem? }
+        let canLoadMobileBitmap = if jellyfin, download.jellyfinMobileSubtitlesSeparate == true, download.quality == .mobile360p,
+                                     download.mediaType == "Movie", download.mediaSourceID == id,
+                                     download.localFileSize(in: fileFolder) != nil,
+                                     localFile == fileFolder.appendingPathComponent(download.fileName) {
+            await MainActor.run { UIDevice.current.userInterfaceIdiom == .phone }
+        } else { false }
+        let exactMobile = if canLoadMobileBitmap { try? await exactItem(id, type: "Movie") } else { nil as MediaItem? }
+        let mobileSource = if let exactMobile, let source = exactMobile.canonicalMobileBitmapSource,
+                              (try? await matchesMobileBitmapClock(download, localFile: localFile, item: exactMobile, source: source)) == true {
+            source
+        } else { nil as MediaItem.Source? }
         try Task.checkCancellation()
-        let item = if let exact { exact } else { try await server.item(id) }
+        let item = if let exact = exact ?? exactMobile { exact } else { try await server.item(id) }
         guard let source = OfflineSubtitleSource(movie: item, sourceID: download.mediaSourceID,
                                                  includeExtractableEmbeddedText: jellyfin, includeExternalPGS: jellyfin,
-                                                 includeEmbeddedPGS: canPlayMatroska) else { return [] }
+                                                 includeEmbeddedPGS: canPlayMatroska || mobileSource != nil) else { return [] }
         let episodeSource = exact?.mediaSources?.count == 1 && exact?.mediaSources?.first?.container?.lowercased() == "mp4"
             ? exact?.mediaSources?.first : nil
         let pending = source.tracks.filter { !stored.contains($0.id) }
-        let canRenderPGS = if canPlayMatroska { true } else if pending.contains(where: { $0.savedFormat == .pgs }) {
+        let canRenderPGS = if canPlayMatroska || mobileSource != nil { true } else if pending.contains(where: { $0.savedFormat == .pgs }) {
             (try? await AVURLAsset(url: localFile).load(.isPlayable)) == true
         } else { false }
         let client = PlaybackSubtitleClient(baseURL: server.session.baseURL, authorization: server.session.authorization,
@@ -198,6 +226,8 @@ struct OfflineSubtitleClient {
         for track in pending {
             try Task.checkCancellation()
             guard track.savedFormat == .text || canRenderPGS else { continue }
+            if track.isExtractedEmbeddedPGS, let mobileSource,
+               mobileSource.mediaInformation?.tracks.filter({ $0.id == track.id }).count != 1 { continue }
             do {
                 let metadata = track.isJellyfinExternalSubRip
                     && episodeSource?.mediaInformation?.tracks.filter({ $0.id == track.id }).count == 1
@@ -221,14 +251,33 @@ struct OfflineSubtitleClient {
         return files
     }
 
-    private func exactEpisode(_ id: String) async throws -> MediaItem {
+    private func matchesMobileBitmapClock(_ download: DownloadedMedia, localFile: URL,
+                                          item: MediaItem, source: MediaItem.Source) async throws -> Bool {
+        guard source.id == download.mediaSourceID, let savedTicks = download.runtimeTicks,
+              source.runtimeTicks == savedTicks, item.runtimeTicks == savedTicks, savedTicks > 0,
+              let sourceVideo = source.mediaInformation?.tracks.first(where: { $0.kind == .video }),
+              let width = sourceVideo.width, let height = sourceVideo.height else { return false }
+        let asset = AVURLAsset(url: localFile)
+        let (duration, playable) = try await asset.load(.duration, .isPlayable)
+        let videos = try await asset.loadTracks(withMediaType: .video)
+        let subtitles = try await asset.loadTracks(withMediaType: .subtitle)
+        guard playable, subtitles.isEmpty, videos.count == 1, let video = videos.first else { return false }
+        let (range, size, transform) = try await video.load(.timeRange, .naturalSize, .preferredTransform)
+        let expected = Double(savedTicks) / 10_000_000
+        return transform.isIdentity && size.width == 640 && size.height > 0
+            && abs(Double(size.width / size.height) - Double(width) / Double(height)) < 0.02
+            && abs(range.start.seconds) <= 0.04 && abs(range.duration.seconds - expected) <= 0.12
+            && abs(duration.seconds - expected) <= 0.12
+    }
+
+    private func exactItem(_ id: String, type: String) async throws -> MediaItem {
         let request = try server.request(for: .detail(id))
         let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
         guard response.statusCode == 200, response.url == request.url else { throw MediaServerError.invalidResponse }
         let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
                                                          limit: 1_048_576, oversizedError: MediaServerError.invalidResponse)
         let item = try JSONDecoder().decode(MediaItem.self, from: data)
-        guard item.id == id, item.type == "Episode" else { throw MediaServerError.invalidResponse }
+        guard item.id == id, item.type == type else { throw MediaServerError.invalidResponse }
         return item
     }
 }

@@ -21,6 +21,7 @@ struct FailedDownload: Codable, Identifiable {
     var presentationMetadata: DownloadPresentationMetadata? = nil
     var estimatedBytes: Int64? = nil
     var downloadFileItemID: String? = nil
+    var jellyfinMobileSubtitlesSeparate: Bool? = nil
 }
 
 struct DownloadOriginalNoticeBatch: Codable, Hashable {
@@ -62,6 +63,7 @@ struct DownloadedMedia: Codable, Identifiable {
     var automaticKind: AutomaticDownloadKind? = nil
     var recoveredTerminalNotice: Bool? = nil
     var originalNoticeBatch: DownloadOriginalNoticeBatch? = nil
+    var jellyfinMobileSubtitlesSeparate: Bool? = nil
 
     var isSmartDownload: Bool { automaticallyDownloaded == true && (automaticKind ?? .smart) == .smart }
     var isBook: Bool { mediaType == "Book" }
@@ -129,6 +131,7 @@ final class DownloadLibrary {
         let downloadFileItemID: String?
         var automaticKind: AutomaticDownloadKind? = nil
         var originalNoticeBatch: DownloadOriginalNoticeBatch? = nil
+        var jellyfinMobileSubtitlesSeparate: Bool? = nil
 
         var automation: AutomaticDownloadKind? { automatic ? automaticKind ?? .smart : nil }
         var id: String { "\(accountID)|\(itemID)" }
@@ -453,7 +456,7 @@ final class DownloadLibrary {
         presentationMetadata: DownloadPresentationMetadata? = nil, estimatedBytes: Int64? = nil,
         downloadFileItemID: String? = nil,
         requiresBackgroundTransfer: Bool = false, terminalBatch: UUID? = nil,
-        originalNoticeBatch: DownloadOriginalNoticeBatch? = nil
+        originalNoticeBatch: DownloadOriginalNoticeBatch? = nil, jellyfinMobileSubtitlesSeparate: Bool = false
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -492,7 +495,8 @@ final class DownloadLibrary {
                                 coverArtwork: AudiobookArtwork.validated(coverArtwork),
                                 presentationMetadata: presentationMetadata, estimatedBytes: estimate,
                                 downloadFileItemID: downloadFileItemID, automaticKind: automatic ? automaticKind : nil,
-                                originalNoticeBatch: originalNoticeBatch)
+                                originalNoticeBatch: originalNoticeBatch,
+                                jellyfinMobileSubtitlesSeparate: jellyfinMobileSubtitlesSeparate ? true : nil)
         let noticeItem = DownloadTerminalNoticeItem(id: itemID, title: title, episode: episodeMetadata)
         if let batch = terminalBatch ?? terminalNotices?.begin(accountID: accountID, items: [noticeItem]) {
             terminalBatches[id] = TerminalBatch(id: batch, recoverable: terminalBatch == nil && !automatic)
@@ -787,7 +791,8 @@ final class DownloadLibrary {
             seriesID: transfer.seriesID, automaticallyDownloaded: transfer.automatic, downloadedAt: .now,
             mediaSourceID: transfer.mediaSourceID, episodeMetadata: transfer.episodeMetadata, quality: transfer.quality,
             chapters: transfer.chapters, presentationMetadata: transfer.presentationMetadata, automaticKind: transfer.automaticKind,
-            recoveredTerminalNotice: recoveredNotice ? true : nil, originalNoticeBatch: transfer.originalNoticeBatch
+            recoveredTerminalNotice: recoveredNotice ? true : nil, originalNoticeBatch: transfer.originalNoticeBatch,
+            jellyfinMobileSubtitlesSeparate: transfer.jellyfinMobileSubtitlesSeparate
         )
         let destination = file(for: item)
         let cover = artworkFile(for: item)
@@ -912,7 +917,8 @@ final class DownloadLibrary {
             seriesID: transfer.seriesID, episodeMetadata: transfer.episodeMetadata,
             mediaSourceID: transfer.mediaSourceID, reason: reason, quality: transfer.quality, chapters: transfer.chapters,
             coverArtwork: transfer.coverArtwork, presentationMetadata: transfer.presentationMetadata,
-            estimatedBytes: transfer.estimatedBytes, downloadFileItemID: transfer.downloadFileItemID)
+            estimatedBytes: transfer.estimatedBytes, downloadFileItemID: transfer.downloadFileItemID,
+            jellyfinMobileSubtitlesSeparate: transfer.jellyfinMobileSubtitlesSeparate)
         saveFailures(failedDownloads.filter { $0.id != transfer.id } + [failure])
     }
 
@@ -943,7 +949,8 @@ final class DownloadLibrary {
             if let session, session.accountID == accountID {
                 request = try MediaServer(session: session).downloadRequest(for: failure.itemID, mediaSourceID: failure.mediaSourceID,
                                                                             quality: failure.quality ?? .original,
-                                                                            downloadFileItemID: failure.downloadFileItemID)
+                                                                            downloadFileItemID: failure.downloadFileItemID,
+                                                                            jellyfinMobileSubtitlesSeparate: failure.jellyfinMobileSubtitlesSeparate == true)
             } else if session == nil, let localSource, localSource.isFileURL {
                 request = URLRequest(url: localSource)
             } else { return }
@@ -961,7 +968,8 @@ final class DownloadLibrary {
                  quality: failure.quality ?? .original, useBackgroundTransfer: useBackgroundTransfer,
                  chapters: failure.chapters ?? [], coverArtwork: failure.coverArtwork,
                  presentationMetadata: failure.presentationMetadata, estimatedBytes: estimatedBytes ?? failure.estimatedBytes,
-                 downloadFileItemID: failure.downloadFileItemID)
+                 downloadFileItemID: failure.downloadFileItemID,
+                 jellyfinMobileSubtitlesSeparate: failure.jellyfinMobileSubtitlesSeparate == true && request.url?.isFileURL == false)
     }
 
     func discardFailure(_ id: String, accountID: String) {

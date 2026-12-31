@@ -632,7 +632,7 @@ struct MediaServer: Sendable {
     }
 
     func downloadRequest(for itemID: String, mediaSourceID: String? = nil, quality: OfflineDownloadQuality = .original,
-                         downloadFileItemID: String? = nil) throws -> URLRequest {
+                         downloadFileItemID: String? = nil, jellyfinMobileSubtitlesSeparate: Bool = false) throws -> URLRequest {
         guard session.kind != .plex else { throw MediaServerError.invalidResponse }
         var query = mediaSourceID.map { [URLQueryItem(name: "MediaSourceId", value: $0)] } ?? []
         let path: [String]
@@ -652,6 +652,12 @@ struct MediaServer: Sendable {
             ]
         } else {
             path = ["Items", downloadFileItemID ?? itemID, "Download"]
+        }
+        if jellyfinMobileSubtitlesSeparate {
+            guard session.kind == .jellyfin, quality == .mobile360p, mediaSourceID == itemID else {
+                throw MediaServerError.invalidResponse
+            }
+            query.append(URLQueryItem(name: "SubtitleStreamIndex", value: "-1"))
         }
         var request = try request(path: path, query: query)
         request.setValue("*/*", forHTTPHeaderField: "Accept")
