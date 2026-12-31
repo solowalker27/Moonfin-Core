@@ -52,7 +52,7 @@ CHAPTER_SEGMENTS_SHA256 = "b8dc37e2f3522495e5a41d1d04d21506840f06d659ffe1189532d
 
 
 def write_cut(stem, tones, nfo, edl, text="Caption decoy", end="00:00:36,000", *, seconds=96,
-              tracks=(ENGLISH, JAPANESE), bitmaps=(), chapters=None, embedded_srt=None):
+              tracks=(ENGLISH, JAPANESE), bitmaps=(), chapters=None, embedded_srt=None, video_codec="libx264"):
     assert len(tones) == len(tracks)
     subtitles = [(path, title, disposition, "sup", "spa") for path, title, disposition in bitmaps]
     if embedded_srt:
@@ -76,7 +76,9 @@ def write_cut(stem, tones, nfo, edl, text="Caption decoy", end="00:00:36,000", *
             f"-disposition:a:{index}", disposition,
         )),
         *chapter_map,
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "copy",
+        "-c:v", video_codec, "-pix_fmt", "yuv420p",
+        *(("-preset", "ultrafast") if video_codec == "libx264" else ("-q:v", "6")),
+        "-c:a", "aac", "-c:s", "copy",
         str(stem.with_suffix(".mkv")),
     ], check=True)
     stem.with_suffix(".nfo").write_text(nfo + "\n")
@@ -114,7 +116,7 @@ def create_media(root, with_srt=False, *, with_pgs=False):
 
 
 def create_episode_media(root, *, next_episode=False, ambiguous=False, ambiguous_bitmap=False, with_srt=False,
-                         with_pgs=False, early_credits=False, missing_srt=False):
+                         with_pgs=False, early_credits=False, missing_srt=False, canonical=False):
     show = root / "media" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -163,6 +165,8 @@ title=Epilogue
         (OTHER_EPISODE_EDITION, 1, DECOY, (620, 1040), "0 11 0\n"),
         (SIBLING, 2, "Neighbor", (330, 660), "0 13 0\n"),
     ):
+        if canonical and cut == DECOY:
+            continue
         stem = season / f"{SERIES} S01E{number:02d} - {cut}"
         nfo = f"<episodedetails><title>{title}</title><season>1</season><episode>{number}</episode></episodedetails>"
         successor = next_episode and number == 2
@@ -181,10 +185,11 @@ title=Epilogue
             selected_chapters = chapters if cut == EDITION else None
             seconds = 30 if next_episode and not selected_chapters else 96
             write_cut(stem, tones, nfo, edl, text, end, seconds=seconds,
-                      bitmaps=bitmaps.get(cut, ()), chapters=selected_chapters)
+                      bitmaps=bitmaps.get(cut, ()), chapters=selected_chapters,
+                      video_codec="mpeg4" if canonical else "libx264")
 
 
-def exact_episode(viewer, owner, admin):
+def exact_episode(viewer, owner, admin, *, canonical=False):
     query = urlencode({"Recursive": "true", "IncludeItemTypes": "Series", "SearchTerm": SERIES})
 
     def detail(item):
@@ -198,7 +203,7 @@ def exact_episode(viewer, owner, admin):
             first = [row for row in episodes if row.get("IndexNumber") == 1]
             siblings = [row for row in episodes if row.get("IndexNumber") == 2]
             if first and len(siblings) == 1:
-                if len(first) == 2:
+                if len(first) == 2 and not canonical:
                     selected, = [row for row in first if row["Name"] == EPISODE]
                     other, = [row for row in first if row["Name"] == OTHER_EPISODE_EDITION]
                     admin.request("/Videos/MergeVersions?" + urlencode([("ids", selected["Id"]), ("ids", other["Id"])]), "POST")
@@ -207,7 +212,7 @@ def exact_episode(viewer, owner, admin):
                     item = detail(first[0])
                     sibling = detail(siblings[0])
                     ids = {row["Id"] for row in item.get("MediaSources", [])}
-                    if len(ids) == 2 and sibling.get("MediaSources"):
+                    if len(ids) == (1 if canonical else 2) and sibling.get("MediaSources"):
                         assert item["Type"] == sibling["Type"] == "Episode"
                         assert item["SeriesId"] == sibling["SeriesId"] == show["Id"]
                         assert item["SeasonId"] == sibling["SeasonId"]
@@ -215,11 +220,11 @@ def exact_episode(viewer, owner, admin):
                         return item, {"title": item["Name"], "series": show["Id"], "season": item["SeasonId"],
                                       "sibling": sibling["Id"], "startTicks": 70_000_000}
         sleep(1)
-    raise RuntimeError("Stock did not index the two exact Episode 1 versions and its same-season sibling.")
+    raise RuntimeError("Stock did not index the expected Episode 1 source and its same-season sibling.")
 
 
 def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_episode=False, ambiguous=False,
-            ambiguous_bitmap=False, early_credits=False, missing_srt=False):
+            ambiguous_bitmap=False, early_credits=False, missing_srt=False, canonical_episode=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
@@ -238,7 +243,7 @@ def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_epis
     admin.request("/Library/Refresh", "POST")
     scope = {}
     if episode:
-        item, scope = exact_episode(viewer, owner, admin)
+        item, scope = exact_episode(viewer, owner, admin, canonical=canonical_episode)
     query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "SearchTerm": TITLE, "Fields": "MediaSources"})
     observed = []
     for _ in range(45):
@@ -249,9 +254,12 @@ def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_epis
                 continue
             item = viewer.request(f"/Users/{owner}/Items/{titles[0]['Id']}?Fields=MediaSources")
         editions = item.get("MediaSources", [])
-        source = next((row for row in editions if EDITION in row["Name"]), None)
+        if canonical_episode:
+            source = next((row for row in editions if row["Id"] == item["Id"]), None)
+        else:
+            source = next((row for row in editions if EDITION in row["Name"]), None)
         decoy = next((row for row in editions if DECOY in row["Name"]), None)
-        if len(editions) == 2 and source and decoy:
+        if source and ((len(editions) == 1 and canonical_episode) or (len(editions) == 2 and decoy)):
             streams = source.get("MediaStreams", [])
             audio = sorted((row for row in streams if row["Type"] == "Audio"), key=lambda track: track["Index"])
             observed = [(track.get("Language"), track.get("Title"), track["IsDefault"]) for track in audio]
@@ -263,7 +271,14 @@ def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_epis
         sleep(1)
     else:
         raise RuntimeError(f"Stock Jellyfin did not finish indexing both exact MKV editions and audio metadata: {observed!r}.")
-    assert source["Container"] == decoy["Container"] == "mkv" and source["Id"] != decoy["Id"]
+    assert source["Container"] == "mkv"
+    if decoy:
+        assert decoy["Container"] == "mkv" and source["Id"] != decoy["Id"]
+    if canonical_episode:
+        assert source["Id"] == item["Id"] and item["Type"] == "Episode"
+        videos = [row for row in source["MediaStreams"] if row["Type"] == "Video"]
+        assert len(videos) == 1 and videos[0]["Codec"] == "mpeg4"
+        assert all(track["Codec"] == "aac" for track in audio)
     expected_edl = EPISODE_EDL if episode else EDL
     assert viewer.request(f"/Plugins/Edl/ByItem/{item['Id']}?mediaSourceId={source['Id']}").decode().splitlines() == expected_edl.splitlines()
     if next_episode:
@@ -365,7 +380,7 @@ def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_epis
         scope["creditsStart"], scope["creditsEnd"] = credits["StartTicks"], credits["EndTicks"]
     library, = [row["Id"] for row in viewer.request(f"/Users/{owner}/Views")["Items"] if row["Name"] == LIBRARY]
     return {"owner": owner, "library": library, "item": item["Id"], "source": source["Id"],
-            "edition": source["Name"], "decoy": decoy["Id"], "audio": [track["Index"] for track in audio],
+            "edition": source["Name"], "decoy": decoy["Id"] if decoy else None, "audio": [track["Index"] for track in audio],
             "caption": caption, "bitmap": bitmap, "decoyCaptionPath": decoy_caption_path} | scope, password
 
 
@@ -689,6 +704,8 @@ def main():
     parser.add_argument("--platform", choices=("tvos", "iphone"), default="tvos")
     parser.add_argument("--iphone-reconnect", action="store_true",
                         help="Verify a real terminal connection loss and exact iPhone HLS recovery ownership.")
+    parser.add_argument("--iphone-reconnect-episode", action="store_true",
+                        help="Recover one canonical clean-HLS Episode without advancing the Series queue.")
     parser.add_argument("--reconnect-close-only", action="store_true",
                         help="Run only the terminal recovery cancellation and exact candidate cleanup phase.")
     parser.add_argument("--iphone-episode", action="store_true", help="Use an exact iPhone Episode, alternate version and sibling.")
@@ -767,9 +784,13 @@ def main():
     episode = args.iphone_episode or args.tv_episode or successor
     if args.reconnect_close_only and not args.iphone_reconnect:
         parser.error("--reconnect-close-only requires --iphone-reconnect")
-    if args.iphone_reconnect and (args.platform != "iphone" or episode or args.caption_srt
-                                 or with_pgs or args.info_active_tracks or args.mode != "held"):
-        parser.error("--iphone-reconnect requires the canonical iPhone HLS Movie fixture")
+    reconnect = args.iphone_reconnect or args.iphone_reconnect_episode
+    if reconnect and (args.platform != "iphone" or episode or args.caption_srt
+                      or with_pgs or args.info_active_tracks or args.mode != "held"):
+        parser.error("The iPhone reconnect scenarios require a canonical Movie or Episode and clean HLS.")
+    if args.iphone_reconnect and args.iphone_reconnect_episode:
+        parser.error("Choose one iPhone reconnect scenario.")
+    episode = episode or args.iphone_reconnect_episode
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-hls-audio-") as temp:
@@ -777,7 +798,8 @@ def main():
         if episode:
             create_episode_media(root, next_episode=successor, ambiguous=ambiguous,
                                  ambiguous_bitmap=ambiguous_bitmap, with_srt=args.caption_srt, with_pgs=with_pgs,
-                                 early_credits=early_credits, missing_srt=missing_srt)
+                                 early_credits=early_credits, missing_srt=missing_srt,
+                                 canonical=args.iphone_reconnect_episode)
         else:
             create_media(root, args.caption_srt, with_pgs=with_pgs)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
@@ -795,13 +817,18 @@ def main():
             "--mount", f"type=bind,source={root / 'cache'},target=/cache", "ghcr.io/jellyfin/jellyfin:12.4",
         ], text=True).strip()
         try:
+            owned = os.environ.get("MOONFIN_TEST_STOCK_CONTAINER_IDS")
+            if owned:
+                with Path(owned).open("a") as log:
+                    log.write(f"{container} {root}\n")
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             stock, password = prepare(address, args.caption_srt, with_pgs=with_pgs,
                                       episode=episode, next_episode=successor, ambiguous=ambiguous,
-                                      ambiguous_bitmap=ambiguous_bitmap, early_credits=early_credits, missing_srt=missing_srt)
-            if args.info_active_tracks or args.iphone_reconnect:
-                assert stock["item"].lower() == stock["source"].lower(), "This workflow requires the exact canonical Movie source."
-            print("Stock authorized both distinct MKV editions, exact audio indices and EDL.", flush=True)
+                                      ambiguous_bitmap=ambiguous_bitmap, early_credits=early_credits, missing_srt=missing_srt,
+                                      canonical_episode=args.iphone_reconnect_episode)
+            if args.info_active_tracks or reconnect:
+                assert stock["item"].lower() == stock["source"].lower(), "This workflow requires the exact canonical source."
+            print("Stock authorized the exact MKV source, audio indices and EDL.", flush=True)
             if early_credits:
                 print("Stock Chapter Segments published the authenticated original Outro.", flush=True)
             if args.caption_srt:
@@ -810,7 +837,7 @@ def main():
                 print("Stock verified the exact successor external SRT or its absence beside a same-language embedded decoy.", flush=True)
             if with_pgs:
                 print("Stock authorized distinct embedded SUP data on the exact edition and its two decoys.", flush=True)
-            relay_handler = IPhoneReconnectRelay if args.iphone_reconnect else AudioRelay
+            relay_handler = IPhoneReconnectRelay if reconnect else AudioRelay
             with (ThreadingHTTPServer(("127.0.0.1", 0), relay_handler) as relay,
                   ThreadPoolExecutor(max_workers=2) as samples):
                 relay.upstream, relay.viewer_id = urlsplit(address), stock["owner"]
@@ -829,7 +856,7 @@ def main():
                                  "audioIndices": stock["audio"], "caption": stock["caption"], "bitmap": stock["bitmap"],
                                  "episode": episode_scope, "mismatchedCaptions": 0,
                                  "viewerConfigurationWrites": 0}
-                if args.iphone_reconnect:
+                if reconnect:
                     relay.iphone_hls_reconnect = True
                     relay.reconnect_phase = relay.reconnect_original = None
                     relay.receipt["transportDrops"] = []
@@ -876,10 +903,11 @@ def main():
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_AUDIO_EPISODE"] = json.dumps(episode_scope | {"seriesTitle": SERIES})
                 scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"
                 tests = (IPHONE_TEST,) if iphone else (SEED, TEST)
-                if args.iphone_reconnect:
+                if reconnect:
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_RECONNECT"] = "close" if args.reconnect_close_only else "all"
-                    tests = ("MoonfinNativeUITests/PlaybackInformationUITests/"
-                             "testStockJellyfinIPhoneReconnectsExactHLSMovieAfterTerminalNetworkLoss",)
+                    kind = "Episode" if args.iphone_reconnect_episode else "Movie"
+                    tests = (f"MoonfinNativeUITests/PlaybackInformationUITests/"
+                             f"testStockJellyfinIPhoneReconnectsExactHLS{kind}AfterTerminalNetworkLoss",)
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),

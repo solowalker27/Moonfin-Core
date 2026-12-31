@@ -9743,6 +9743,16 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     func testStockJellyfinIPhoneReconnectsExactHLSMovieAfterTerminalNetworkLoss() async throws {
+        try await verifyJellyfinIPhoneHLSReconnect(expectsEpisode: false)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneReconnectsExactHLSEpisodeAfterTerminalNetworkLoss() async throws {
+        try await verifyJellyfinIPhoneHLSReconnect(expectsEpisode: true)
+    }
+
+    @MainActor
+    private func verifyJellyfinIPhoneHLSReconnect(expectsEpisode: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let workflow = environment["MOONFIN_IPHONE_HLS_RECONNECT"],
               let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)),
@@ -9758,6 +9768,12 @@ final class PlaybackInformationUITests: XCTestCase {
         executionTimeAllowance = 300
 
         struct Receipt: Decodable {
+            struct Episode: Decodable {
+                let title: String
+                let series: String
+                let sibling: String
+                let startTicks: Int64
+            }
             struct Drop: Decodable {
                 let session: String
                 let segment: Int
@@ -9780,6 +9796,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let playlists: [Playlist]
             let signals: [Signal]
             let audioIndices: [Int]
+            let episode: Episode?
         }
 
         func get(_ action: String? = nil) async throws -> Receipt {
@@ -9826,14 +9843,25 @@ final class PlaybackInformationUITests: XCTestCase {
             }.count, 1)
         }
 
+        let stock = try await get()
+        let episode = stock.episode
+        XCTAssertEqual(episode != nil, expectsEpisode)
+        if let episode {
+            XCTAssertFalse(episode.series.isEmpty)
+            XCTAssertNotEqual(episode.sibling, item)
+            XCTAssertEqual(episode.startTicks, 70_000_000)
+        }
+
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
                                "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        if expectsEpisode { app.launchArguments += ["-autoplayNextEpisode", "YES"] }
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         defer { app.terminate() }
         signInToStockJellyfin(in: app, address: address, username: username, password: password)
-        let title = "HLS Audio Stock Feature"
+        let title = episode?.title ?? "HLS Audio Stock Feature"
+        let openingTicks = episode?.startTicks ?? 40_000_000
         openStockResultFromSearch(title, item: item, in: app)
 
         func start(_ phase: String, after count: Int) async throws -> (session: String, candidate: String, parkedTicks: Int64) {
@@ -9857,7 +9885,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let first = try XCTUnwrap(starts(initial).last)
             let session = try XCTUnwrap(first.session)
             let audio = try XCTUnwrap(initial.audioIndices.first)
-            XCTAssertEqual(first.ticks, 40_000_000)
+            XCTAssertEqual(first.ticks, openingTicks)
             XCTAssertEqual(first.paused, false)
             XCTAssertEqual(first.method, "Transcode")
             let stopped = try await wait("Terminal AVFoundation network failure must reach exact old Stop.",
@@ -9872,7 +9900,7 @@ final class PlaybackInformationUITests: XCTestCase {
             })
             let parked = try XCTUnwrap(stopped.events.first { $0.event == "stopPending" && $0.session == session })
             let ticks = try XCTUnwrap(parked.ticks)
-            XCTAssertGreaterThan(ticks, 44_000_000)
+            XCTAssertGreaterThan(ticks, openingTicks + 4_000_000)
             XCTAssertLessThan(ticks, 140_000_000)
             let candidate = try XCTUnwrap(stopped.events.last {
                 $0.event == "negotiate" && $0.item == item && $0.source == source && $0.authorized && $0.status == 200
@@ -9913,6 +9941,28 @@ final class PlaybackInformationUITests: XCTestCase {
                     && $0.requestedAudioIndex == resumed.audioIndices.first && $0.requestedSubtitleIndex == -1
             })
             XCTAssertTrue(app.staticTexts["Reconnecting…"].waitForNonExistence(timeout: 8), app.debugDescription)
+            if let episode {
+                let afterCut = try await wait("The same Episode advances beyond the authored 14–16s EDL cut.") {
+                    $0.events.contains { $0.event == "progress" && $0.session == successorID
+                        && $0.item == item && $0.source == source && $0.authorized
+                        && ($0.ticks ?? 0) >= 160_000_000 && $0.paused == false }
+                }
+                XCTAssertFalse(afterCut.events.contains { $0.event == "progress" && $0.session == successorID
+                    && (140_000_000..<160_000_000).contains($0.ticks ?? 0) })
+                let picker = app.buttons["playback.episodes.open"].firstMatch
+                if !picker.isHittable { tapPicture(in: app) }
+                XCTAssertTrue(picker.waitForExistence(timeout: 8) && picker.isHittable, app.debugDescription)
+                picker.tap()
+                let current = app.buttons["playback.episodes.item." + item].firstMatch
+                let neighbor = app.buttons["playback.episodes.item." + episode.sibling].firstMatch
+                XCTAssertTrue(current.waitForExistence(timeout: 8) && neighbor.exists, app.debugDescription)
+                // Selecting the current occurrence dismisses Episodes while retaining the same playback session.
+                current.tap()
+                XCTAssertTrue(current.waitForNonExistence(timeout: 8), app.debugDescription)
+                let retained = try await get()
+                XCTAssertEqual(starts(retained).count, 2)
+                XCTAssertFalse(retained.events.contains { $0.event == "stop" && $0.session == successorID })
+            }
             await closeNativePlayer(in: app, returningTo: title)
             let completed = try await wait("Native Close must stop and release the recovered exact session.") {
                 $0.events.contains { $0.event == "encoderRelease" && $0.session == successorID && $0.status == 204 }
@@ -9940,6 +9990,19 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(refusedFinished.events.filter {
                 $0.event == "encoderRelease" && $0.session == refused.candidate && $0.authorized && $0.status == 204
             }.count, 1)
+            if let episode {
+                XCTAssertFalse(refusedFinished.events.contains {
+                    ["negotiate", "start", "progress", "stop"].contains($0.event) && $0.item == episode.sibling
+                })
+                XCTAssertFalse(refusedFinished.events.contains {
+                    $0.session == refused.candidate && ["start", "progress", "stop"].contains($0.event)
+                })
+                XCTAssertTrue(refusedFinished.events.filter {
+                    ["start", "progress", "stop", "edl", "negotiate"].contains($0.event)
+                }.allSatisfy { $0.authorized && $0.item == item && ($0.source == nil || $0.source == source) })
+                XCTAssertFalse(refusedFinished.events.contains { $0.event == "subtitle" || $0.event == "stream" })
+                return
+            }
             completedStarts = 3
         }
 

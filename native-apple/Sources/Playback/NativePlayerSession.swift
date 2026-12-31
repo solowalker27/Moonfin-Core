@@ -5657,7 +5657,12 @@ final class NativePlayerSession {
     #if os(iOS)
     private func handleJellyfinHLSConnectionLoss(in item: AVPlayerItem, error: NSError?) -> Bool {
         if jellyfinHLSReconnect != nil { return true }
-        guard UIDevice.current.userInterfaceIdiom == .phone, request.isMovie, !startsPaused,
+        let isCanonicalEpisode = request.isEpisode && request.episodeContext?.seasonID?.isEmpty == false
+            && request.episodeContext?.episodeNumber != nil
+            && [request.mediaSourceID, request.trackSelection?.sourceID].compactMap { $0 }.allSatisfy {
+                $0.caseInsensitiveCompare(request.itemID) == .orderedSame
+            }
+        guard UIDevice.current.userInterfaceIdiom == .phone, request.isMovie || isCanonicalEpisode, !startsPaused,
               request.trackSelection?.subtitles == .off, !player.isExternalPlaybackActive,
               !isLoading, !isFinished, !seeking, !hasTemporaryNavigationPause, prompt == nil,
               !isChangingStreamingQuality, !isSwitchingBurnedSubtitle, selectedBurnedSubtitleID == nil,
@@ -5678,13 +5683,13 @@ final class NativePlayerSession {
         isLoading = true
         jellyfinHLSReconnect = Task { [weak self, weak item] in
             guard let self, let item else { return }
-            await self.reopenJellyfinHLSMovie(original, item: item, server: server, position: position,
+            await self.reopenJellyfinHLS(original, item: item, server: server, position: position,
                                             autoplay: autoplay, deadline: deadline, attempt: attempt)
         }
         return true
     }
 
-    private func reopenJellyfinHLSMovie(_ original: PlaybackServer.Stream, item: AVPlayerItem, server: PlaybackServer,
+    private func reopenJellyfinHLS(_ original: PlaybackServer.Stream, item: AVPlayerItem, server: PlaybackServer,
                                        position: Double, autoplay: Bool, deadline: ContinuousClock.Instant,
                                        attempt: Int) async {
         defer {
