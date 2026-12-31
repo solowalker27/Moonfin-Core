@@ -8,6 +8,9 @@ struct AlbumBrowsingPlaybackActions {
     #if os(iOS) || os(tvOS)
     var allowsPrivateMusicPlaylistRepeat: () -> Bool = { false }
     #endif
+    #if os(iOS)
+    var makeAlbumRadioPlayback: ((MediaItem) -> PlaybackRequest?)? = nil
+    #endif
 
     var isMinimized: Bool { scope.isMinimized }
 
@@ -111,6 +114,13 @@ struct QueuePlayerView: View {
         }
     }
 
+    #if os(iOS)
+    private struct AlbumRadioLookup: Equatable {
+        let playbackID: UUID
+        let itemID: String
+    }
+    #endif
+
     private struct UpcomingEpisodeScope: Equatable {
         let playbackID: UUID
         let profile: ServerSession
@@ -176,6 +186,11 @@ struct QueuePlayerView: View {
     #if os(iOS) || os(tvOS)
     @State private var albumRepeatMode = PlaybackQueue.AlbumRepeatMode.off
     @State private var albumRepeatTransition: Task<Void, Never>?
+    #endif
+    #if os(iOS)
+    @State private var albumRadioHasQueueEvent = false
+    @State private var albumRadioCompletedSeeds = Set<String>()
+    @State private var albumRadioTrackIDs = Set<String>()
     #endif
     @State private var episodeBrowser: PlaybackEpisodeBrowser?
     @State private var episodeStop: PlaybackEpisodeStop?
@@ -299,6 +314,14 @@ struct QueuePlayerView: View {
         .onChange(of: albumBrowsing.map(albumSelection), initial: true) { _, selection in
             if let albumBrowsing, albumBrowsing.authorizes() { albumBrowsing.scope.selection = selection }
         }
+        #if os(iOS)
+        .onChange(of: queue.playbackID) {
+            if albumBrowsing?.makeAlbumRadioPlayback != nil { albumRadioHasQueueEvent = true }
+        }
+        .task(id: albumRadioLookup) {
+            if let lookup = albumRadioLookup { await loadAlbumRadio(lookup) }
+        }
+        #endif
         #if os(tvOS)
         .onChange(of: albumBrowsing?.isMinimized == true) { wasMinimized, isMinimized in
             guard wasMinimized, !isMinimized, authorizesAlbumTransport(),
@@ -735,6 +758,9 @@ struct QueuePlayerView: View {
                       browsing.scope.player?.isExactJellyfinMusicDirectPlay == true else { return }
             }
             albumRepeatMode = mode
+            #if os(iOS)
+            if albumBrowsing?.makeAlbumRadioPlayback != nil { albumRadioHasQueueEvent = true }
+            #endif
         })
         #else
         nil
@@ -888,6 +914,84 @@ struct QueuePlayerView: View {
         return true
     }
     #endif
+
+    #if os(iOS)
+    private var albumRadioLookup: AlbumRadioLookup? {
+        guard albumRadioHasQueueEvent, autoplay, scenePhase == .active, albumRepeatMode == .off,
+              authorizesAlbumTransport(), !queue.didFinishCurrent, queue.upcoming.count <= 2,
+              episodeTransition == nil, nextUpTransition == nil, let albumBrowsing,
+              albumBrowsing.makeAlbumRadioPlayback != nil, !albumBrowsing.isMinimized,
+              albumBrowsing.scope.playbackID == queue.playbackID, let player = albumBrowsing.scope.player,
+              player.offersAlbumRadioSeed else { return nil }
+        return .init(playbackID: queue.playbackID, itemID: queue.current.itemID)
+    }
+
+    private func loadAlbumRadio(_ lookup: AlbumRadioLookup) async {
+        guard let browsing = albumBrowsing, let makePlayback = browsing.makeAlbumRadioPlayback,
+              let server = catalog?.server, server.session == browsing.scope.owner,
+              !albumRadioCompletedSeeds.contains(lookup.itemID.lowercased()) else { return }
+        func isCurrent() -> Bool {
+            albumRadioLookup == lookup && browsing.authorizes() && catalog?.server?.session == server.session
+        }
+        do {
+            let currentIDs = Set((queue.preceding + [queue.current] + queue.upcoming).map { $0.itemID.lowercased() })
+            let tracks = try await server.jellyfinAlbumRadioTracks(seedID: lookup.itemID, excluding: currentIDs,
+                                                                 whileCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            albumRadioCompletedSeeds.insert(lookup.itemID.lowercased())
+            var existing = Set((queue.preceding + [queue.current] + queue.upcoming).map { $0.itemID.lowercased() })
+            let additions = tracks.compactMap { track -> PlaybackRequest? in
+                guard let request = makePlayback(track), request.matchesServerSession(server.session),
+                      request.itemID == track.id, request.isAudio, !request.isAudiobook, !request.isLive,
+                      request.resumeTicks == 0, request.localURL == nil, request.maxStreamingBitrate == nil,
+                      existing.insert(request.itemID.lowercased()).inserted else { return nil }
+                return request
+            }
+            albumRadioTrackIDs.formUnion(additions.map { $0.itemID.lowercased() })
+            queue.append(additions)
+        } catch {
+            return
+        }
+    }
+
+    private func confirmAlbumRadioSelection(to target: PlaybackRequest, stillSelected: @escaping () -> Bool,
+                                            select: @escaping () -> Bool) -> Bool {
+        guard albumRadioTrackIDs.contains(queue.current.itemID.lowercased())
+                || albumRadioTrackIDs.contains(target.itemID.lowercased()) else { return false }
+        let playbackID = queue.playbackID
+        guard authorizesAlbumTransport(), !playbackStopUnconfirmed, let browsing = albumBrowsing,
+              target.matchesServerSession(browsing.scope.owner) else { return true }
+        if let finished = finishedStopReport, finished.playbackID == playbackID, queue.didFinishCurrent,
+           finished.report.finishedExactJellyfinMusicDirectPlay {
+            confirmQueueSelection(playbackID: playbackID, stop: { await finished.report.stop.value }, stillEligible: {
+                authorizesAlbumTransport() && stillSelected()
+            }, select: select)
+        } else if browsing.scope.playbackID == playbackID, let player = browsing.scope.player,
+                  player.isExactJellyfinMusicDirectPlay, player.canConfirmJellyfinStopForQueueSelection {
+            confirmQueueSelection(playbackID: playbackID, stop: player.confirmJellyfinStopForQueueSelection, stillEligible: {
+                authorizesAlbumTransport() && browsing.scope.player === player && stillSelected()
+            }, select: select)
+        }
+        return true
+    }
+
+    private func stepToOrFromAlbumRadio(_ direction: PlaybackQueue.AdjacentDirection) -> Bool {
+        guard !queue.didFinishCurrent, let next = queue.adjacentOccurrence(direction) else { return false }
+        return confirmAlbumRadioSelection(to: next.request, stillSelected: { queue.adjacentOccurrence(direction)?.id == next.id }) {
+            queue.playAdjacentOccurrence(direction, matching: next.id)
+        }
+    }
+    #endif
+
+    private var requiresAlbumRadioCompletionStop: Bool {
+        #if os(iOS)
+        guard let target = queue.upcoming.first else { return false }
+        return albumRadioTrackIDs.contains(queue.current.itemID.lowercased())
+            || albumRadioTrackIDs.contains(target.itemID.lowercased())
+        #else
+        return false
+        #endif
+    }
 
     private func albumGroupActions(for playbackID: UUID) -> SyncPlayAlbumActions? {
         #if os(iOS) || os(tvOS)
@@ -1062,6 +1166,9 @@ struct QueuePlayerView: View {
                 commitNextUp(offer)
                 return true
             }
+            #if os(iOS)
+            if stepToOrFromAlbumRadio(action == .next ? .next : .previous) { return true }
+            #endif
             let changed = action == .next ? queue.playUpcoming(at: 0) : queue.playPrevious()
             if changed { stillWatching.noteActivity() }
             return changed
@@ -1126,7 +1233,7 @@ struct QueuePlayerView: View {
                 Text("Jellyfin couldn’t confirm that the previous audiobook file stopped.")
             } else if awaitsTVAlbumFinishedEncoder {
                 Text("Jellyfin couldn’t confirm that the previous track’s encoder closed.")
-            } else if requiresCollectionCompletionStop || waitsForAlbumRepeat {
+            } else if requiresCollectionCompletionStop || waitsForAlbumRepeat || requiresAlbumRadioCompletionStop {
                 Text("Jellyfin couldn’t confirm that the current title stopped.")
             } else if requiresJellyfinEpisodeStop {
                 Text("Jellyfin couldn’t confirm that the previous episode stopped.")
@@ -1243,9 +1350,19 @@ struct QueuePlayerView: View {
             switch signal.command {
             case .next:
                 if let offer = queue.nextUp { commitNextUp(offer) }
-                else if !requiresAudiobookStop { queue.playUpcoming(at: 0) }
+                else if !requiresAudiobookStop {
+                    #if os(iOS)
+                    if stepToOrFromAlbumRadio(.next) { return }
+                    #endif
+                    queue.playUpcoming(at: 0)
+                }
             case .previous:
-                if !requiresAudiobookStop { queue.playPrevious() }
+                if !requiresAudiobookStop {
+                    #if os(iOS)
+                    if stepToOrFromAlbumRadio(.previous) { return }
+                    #endif
+                    queue.playPrevious()
+                }
             default:
                 transportPlayerID = queue.playbackID
                 transportSignal = signal
@@ -1640,7 +1757,9 @@ struct QueuePlayerView: View {
                     Label(queue.current.title, systemImage: "play.fill")
                     if let previous = queue.previous {
                         Button("Previous: \(previous.title)", systemImage: "backward.end") {
-                            selectQueueEntry { queue.playPrevious() }
+                            selectQueueEntry(to: previous, stillSelected: { queue.previous?.id == previous.id }) {
+                                queue.playPrevious()
+                            }
                         }
                         .disabled(waitsForAlbumRepeat || isSteppingAlbum)
                     }
@@ -1656,7 +1775,9 @@ struct QueuePlayerView: View {
                                 showsQueue = false
                                 commitNextUp(offer)
                             } else {
-                                selectQueueEntry { queue.playUpcoming(at: offset) }
+                                selectQueueEntry(to: entry, stillSelected: {
+                                    queue.upcoming.indices.contains(offset) && queue.upcoming[offset].id == entry.id
+                                }) { queue.playUpcoming(at: offset) }
                             }
                         }
                         .disabled(nextUpTransition != nil || waitsForAlbumRepeat || isSteppingAlbum)
@@ -1843,8 +1964,12 @@ struct QueuePlayerView: View {
         #endif
     }
 
-    private func selectQueueEntry(_ select: @escaping () -> Bool) {
+    private func selectQueueEntry(to target: PlaybackRequest, stillSelected: @escaping () -> Bool,
+                                  _ select: @escaping () -> Bool) {
         guard !waitsForAlbumRepeat, !isSteppingAlbum else { return }
+        #if os(iOS)
+        if confirmAlbumRadioSelection(to: target, stillSelected: stillSelected, select: select) { return }
+        #endif
         #if os(tvOS)
         if let player = activeTVAlbumEncoder {
             confirmQueueSelection(playbackID: queue.playbackID, retire: { await player.retireTVAlbumEncoder() },
@@ -2177,12 +2302,19 @@ struct QueuePlayerView: View {
             attemptedTimedNextUp = prompt
         }
         let requiresJellyfinStop = requiresJellyfinEpisodeStop || requiresAudiobookStop || requiresCollectionCompletionStop
+            || requiresAlbumRadioCompletionStop
         let requiresSuccessfulStop = attemptedTimedNextUp == prompt || requiresJellyfinStop
         guard let stopReport = finishedStopReport, stopReport.playbackID == prompt.playbackID else {
             if requiresJellyfinStop { playbackStopUnconfirmed = true }
             else if !requiresSuccessfulStop { queue.advance(prompt) }
             return
         }
+        #if os(iOS)
+        if requiresAlbumRadioCompletionStop, !stopReport.report.finishedExactJellyfinMusicDirectPlay {
+            playbackStopUnconfirmed = true
+            return
+        }
+        #endif
         nextUpTransition = (prompt, Task {
             defer {
                 if nextUpTransition?.offer == prompt { nextUpTransition = nil }

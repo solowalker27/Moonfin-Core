@@ -985,3 +985,69 @@ private struct JellyfinArtistTrackPage: Decodable {
     }
 }
 #endif
+#if os(iOS)
+extension MediaServer {
+    @MainActor
+    func jellyfinAlbumRadioTracks(seedID: String, excluding itemIDs: Set<String>,
+                                 whileCurrent: () -> Bool) async throws -> [MediaItem] {
+        let limit = 25
+        guard session.kind == .jellyfin, !session.userID.isEmpty, !session.token.isEmpty,
+              Self.validAlbumRadioID(seedID) else { return [] }
+        let mix = try request(path: ["Items", seedID, "InstantMix"], query: [
+            URLQueryItem(name: "Limit", value: String(limit)), URLQueryItem(name: "UserId", value: session.userID)
+        ])
+        let data = try await readJellyfinAlbumRadio(mix, whileCurrent: whileCurrent)
+        let page = try JSONDecoder().decode(MediaPage.self, from: data)
+        guard page.items.count <= limit else { throw MediaServerError.invalidResponse }
+        var seen = itemIDs
+        var verified: [MediaItem] = []
+        for candidate in page.items {
+            guard candidate.type == "Audio", Self.validAlbumRadioID(candidate.id),
+                  seen.insert(candidate.id.lowercased()).inserted else { continue }
+            let details = try request(path: ["Users", session.userID, "Items", candidate.id], query: [
+                URLQueryItem(name: "Fields", value: "MediaSources,MediaStreams,ParentId")
+            ])
+            do {
+                let detailsData = try await readJellyfinAlbumRadio(details, whileCurrent: whileCurrent)
+                var track = try JSONDecoder().decode(MediaItem.self, from: detailsData)
+                guard track.id.caseInsensitiveCompare(candidate.id) == .orderedSame, track.type == "Audio",
+                      track.mediaType == "Audio", !track.isAudiobook, (track.runtimeTicks ?? 0) > 0,
+                      let sources = track.mediaSources, sources.count == 1, let source = sources.first,
+                      source.id.caseInsensitiveCompare(track.id) == .orderedSame, source.container?.lowercased() == "m4a",
+                      let streams = source.mediaInformation?.tracks, streams.count == 1, let audio = streams.first,
+                      audio.kind == .audio, audio.codec?.lowercased() == "aac",
+                      let channels = audio.channels, (1...2).contains(channels) else { continue }
+                track.preferredMediaSourceID = source.id
+                verified.append(track)
+            } catch MediaServerError.http(let status) where status == 403 || status == 404 {
+                continue
+            }
+        }
+        return verified
+    }
+
+    private static func validAlbumRadioID(_ id: String) -> Bool {
+        id.utf8.count == 32 && id.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
+    }
+
+    @MainActor
+    private func readJellyfinAlbumRadio(_ prepared: URLRequest, whileCurrent: () -> Bool) async throws -> Data {
+        try Task.checkCancellation()
+        guard whileCurrent(), let url = prepared.url, PlaybackHTTP.sameOrigin(url, session.baseURL) else {
+            throw CancellationError()
+        }
+        var request = prepared
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
+        let (bytes, response) = try await Self.stream(for: request, allowsRedirects: false)
+        defer { bytes.task.cancel() }
+        guard response.url == url else { throw MediaServerError.invalidResponse }
+        guard response.statusCode == 200 else { throw MediaServerError.http(response.statusCode) }
+        let data = try await Self.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                   limit: 1_024 * 1_024, oversizedError: MediaServerError.invalidResponse)
+        try Task.checkCancellation()
+        guard whileCurrent() else { throw CancellationError() }
+        return data
+    }
+}
+#endif

@@ -615,7 +615,10 @@ struct MoonfinLibraryShell: View {
                     }, allowsPrivateMusicPlaylistRepeat: {
                         playback.containerKind == .playlist && playback.syncPlay == nil && playback.watchParty == nil
                             && syncPlay?.group == nil
-                    }
+                    }, makeAlbumRadioPlayback: playback.containerKind == .album ? { item in
+                        guard authorizesAlbumBrowsing(album), kidsModePolicy.allows(item) else { return nil }
+                        return makeRequest(for: item, startAtBeginning: true)
+                    } : nil
                 ))
                 .id(album.presentationID)
                 .environment(\.colorScheme, .dark)

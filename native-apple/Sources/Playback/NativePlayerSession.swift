@@ -313,10 +313,21 @@ final class NativePlayerSession {
     }
 
     private var offersCanonicalAlbumTransport: Bool {
-        isExactJellyfinMusicDirectPlay && navigationLoaded
-            && navigation.canonicalChapterSourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame
+        isExactJellyfinMusicDirectPlay && hasCanonicalAlbumNavigation
+    }
+
+    private var hasCanonicalAlbumNavigation: Bool {
+        navigationLoaded && navigation.canonicalChapterSourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame
             && navigationDuration != nil && !isLoading && !isFinished && prompt == nil
     }
+
+    #if os(iOS)
+    var offersAlbumRadioSeed: Bool {
+        guard hasCanonicalAlbumNavigation, navigation.chapters.isEmpty, let stream,
+              player.currentItem != nil, !player.isExternalPlaybackActive else { return false }
+        return isExactJellyfinMusicDirectStream(stream)
+    }
+    #endif
 
     #if os(tvOS)
     var usesExactTVAlbumEncoder: Bool {
