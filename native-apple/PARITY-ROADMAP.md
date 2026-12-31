@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**154 of 184 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**155 of 186 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 40 | 0 | 3 | 2 |
-| iPhone and shared catalog | 45 | 0 | 3 | 1 |
+| iPhone and shared playback | 40 | 1 | 3 | 2 |
+| iPhone and shared catalog | 46 | 0 | 3 | 1 |
 | iPhone and shared personal features | 10 | 0 | 2 | 2 |
 | Apple TV | 37 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **154** | **1** | **19** | **10** |
+| **Total** | **155** | **2** | **19** | **10** |
 
-**Active work** covers Apple TV Details section preferences. The next Jellyfin title and playback workflows are being audited.
+**Active work** covers iPhone offline skip markers and Apple TV Details section preferences. The next ordinary Jellyfin title action is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -74,6 +74,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Timed removal of watched manual downloads** | iPhone applies the selected delay to exact watched manual Jellyfin downloads and preserves active, kept, pre-policy and automated copies. |
 | Complete | **Saved Originals through early Credits Next Up** | Eligible iPhone Jellyfin Play Next and Credits countdown open the exact saved episode at zero after Jellyfin accepts the previous Stop. |
 | Complete | **Saved Originals from Home activity shelves** | iPhone Jellyfin Home Continue Watching resumes an eligible exact saved Episode, and Next Up starts its exact local successor at zero. |
+| In progress | **Offline skip markers on iPhone** | Preserve eligible exact Jellyfin Original skip markers and apply them at the original source time while disconnected. |
 | Planned | **Advanced downloads and DVR** | Finish remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
@@ -125,6 +126,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Moonbase Calendar filter import** | iPhone imports the viewer’s authorized effective Mobile release filters from Moonbase while preserving omitted settings and rejecting stale selections. |
 | Complete | **Moonbase Calendar filter publishing** | iPhone reviews and publishes only selected Mobile filter changes, checks freshness before saving and verifies uncertain saves without another write. |
 | Complete | **Seerr Discover genre filtering** | iPhone keeps the exact Discover genre while sorting, filtering and switching between supported Movies and TV Shows, with exact Details and Back. |
+| Complete | **Movie Details from iPhone Countdown** | Open the exact eligible Jellyfin Movie or the typed Seerr Movie for an unlinked release and return to the same Countdown. |
 | Planned | **Discover and Calendar expansion** | Finish remaining provider-specific Calendar options and supported deep links. |
 | Complete | **Watch Together reconnect after a missed seek** | An eligible iPhone Jellyfin guest waits for the confirmed queue, parks the same paused Direct Play item at the shared source time, then reports Ready. |
 | Complete | **Watch Together reconnect after an occurrence change** | A paused iPhone Jellyfin guest resumes the exact authorized Direct Play movie after the predecessor Stop is accepted. A refusal or later group Stop blocks the handoff. |
@@ -311,7 +313,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering. iPhone Discover genre filters retain the selected genre across supported types.
 - Configured Discover shelves on iPhone and Apple TV continue in place and preserve loaded cards in See All.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
-- iPhone and iPad Agenda offer inline reminders. iPhone imports and publishes supported Moonbase Mobile Calendar filters, and eligible Countdown episodes open the exact local parent Series.
+- iPhone and iPad Agenda offer inline reminders. iPhone imports and publishes supported Moonbase Mobile Calendar filters, and Countdown opens eligible exact Movies and local parent Series.
 - Apple TV Calendar keeps authorized library filters across Agenda, Countdown and Month. Agenda offers Go to Series with exact authorization and Siri return focus.
 
 ### Music and shared playback
