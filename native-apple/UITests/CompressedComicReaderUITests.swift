@@ -485,6 +485,220 @@ final class CompressedComicReaderUITests: XCTestCase {
 }
 #elseif os(tvOS)
 final class CompressedComicReaderUITests: XCTestCase {
+    // The pinned Books Favorites format groups preserve the current viewer and exact return focus.
+    @MainActor
+    func testAppleTVStockJellyfinBookFavoritesKeepViewerLibraryFormatAndSiriFocus() async throws {
+        struct Stock: Decodable {
+            let viewer: String
+            let peer: String
+            let library: String
+            let libraryName: String
+            let privateLibrary: String
+            let privateLibraryName: String
+            let book: String
+            let audiobook: String
+            let comic: String
+            let privateBook: String
+            let peerComic: String
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable { let authorized: Bool; let offset: String; let viewerID: String; let library: String }
+            struct Detail: Decodable { let id: String; let status: Int; let viewer: Bool; let viewerID: String }
+            let formatPages: [Page]
+            let details: [Detail]
+            let mediaReads: [String]
+            let mutations: [String]
+        }
+
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_JELLYFIN_BOOK_FAVORITES_"
+        guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let encoded = environment[prefix + "STOCK"],
+              let peerName = environment[prefix + "PEER"] else {
+            throw XCTSkip("Run with the disposable signed stock Apple TV Books Favorites fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(encoded.utf8))
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let remote = XCUIRemote.shared
+        let browseFavorites = app.buttons["catalog.library.books-favorites"].firstMatch
+        let toolbar = ["catalog.library.books-titles", "catalog.library.books-series", "catalog.library.books-favorites"]
+            .map { app.buttons[$0].firstMatch }
+        let catalog = app.navigationBars["Libraries"].firstMatch
+        let favorites = app.navigationBars["Favorites"].firstMatch
+        let details = app.navigationBars["Details"].firstMatch
+        let format = app.buttons["books.favorites.format"].firstMatch
+
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (bytes, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: bytes)
+        }
+        func row(_ id: String) -> XCUIElement { app.buttons["books.favorites.item." + id].firstMatch }
+        func focused(_ target: XCUIElement) -> Bool {
+            guard target.exists, target.frame.intersects(app.frame) else { return false }
+            if target.hasFocus || target.otherElements.allElementsBoundByIndex.contains(where: \.hasFocus) { return true }
+            let cell = target.identifier.isEmpty ? app.cells[target.label].firstMatch
+                : app.cells.containing(.any, identifier: target.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.otherElements.allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func waitForFocus(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let event = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(target) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [event], timeout: 6), .completed, app.debugDescription, file: file, line: line)
+        }
+        func move(_ direction: XCUIRemote.Button, to target: XCUIElement, attempts: Int = 10,
+                  file: StaticString = #filePath, line: UInt = #line) {
+            for _ in 0..<attempts where !focused(target) { remote.press(direction) }
+            waitForFocus(target, file: file, line: line)
+        }
+        func tab(_ label: String) {
+            let tabs = app.tabBars.buttons
+            let target = tabs[label].firstMatch
+            func active() -> XCUIElement? { tabs.allElementsBoundByIndex.first(where: \.hasFocus) }
+            for _ in 0..<12 where active() == nil { remote.press(.up) }
+            for _ in 0..<6 where !focused(target) {
+                guard let current = active() else { break }
+                remote.press(current.frame.midX < target.frame.midX ? .right : .left)
+            }
+            waitForFocus(target)
+        }
+        func openLibrary(_ name: String) {
+            tab("Libraries")
+            if !catalog.waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(catalog.waitForExistence(timeout: 8), app.debugDescription)
+            let root = app.cells[name].firstMatch
+            move(.down, to: root)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func openFavorites() {
+            XCTAssertTrue(browseFavorites.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<12 where !toolbar.contains(where: focused) { remote.press(.up) }
+            for _ in 0..<5 where !focused(browseFavorites) {
+                guard let current = toolbar.first(where: focused) else { break }
+                remote.press(current.frame.midX < browseFavorites.frame.midX ? .right : .left)
+            }
+            waitForFocus(browseFavorites)
+            remote.press(.select)
+            XCTAssertTrue(favorites.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func closeFavorites() {
+            remote.press(.menu)
+            XCTAssertTrue(favorites.waitForNonExistence(timeout: 8), app.debugDescription)
+            waitForFocus(browseFavorites)
+            remote.press(.menu)
+            XCTAssertTrue(catalog.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func focusedMenuItem(_ label: String) -> Bool {
+            guard let snapshot = try? app.snapshot() else { return false }
+            func includes(_ node: any XCUIElementSnapshot) -> Bool {
+                node.label == label || node.identifier == label || node.children.contains(where: includes)
+            }
+            var pending: [(any XCUIElementSnapshot, (any XCUIElementSnapshot)?)] = [(snapshot, nil)]
+            while let (node, parentCell) = pending.popLast() {
+                let cell = node.elementType == .cell ? node : parentCell
+                if node.hasFocus && (includes(node) || (cell.map(includes) ?? false)) { return true }
+                pending.append(contentsOf: node.children.map { ($0, cell) })
+            }
+            return false
+        }
+        func chooseFormat(_ label: String) {
+            move(.up, to: format)
+            remote.press(.select)
+            XCTAssertTrue(app.descendants(matching: .any)[label].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<8 where !focusedMenuItem(label) { remote.press(.down) }
+            for _ in 0..<8 where !focusedMenuItem(label) { remote.press(.up) }
+            XCTAssertTrue(focusedMenuItem(label), app.debugDescription)
+            remote.press(.select)
+            XCTAssertEqual(format.value as? String, label, app.debugDescription)
+        }
+        func verifyDetails(_ id: String, as viewer: String, format label: String? = nil) async throws {
+            let chosen = row(id)
+            XCTAssertTrue(chosen.waitForExistence(timeout: 8), app.debugDescription)
+            move(.down, to: chosen, attempts: 8)
+            let previous = try await receipt()
+            remote.press(.select)
+            XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+            let deadline = ContinuousClock.now + .seconds(8)
+            var result = try await receipt()
+            while result.details.count == previous.details.count, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+                result = try await receipt()
+            }
+            XCTAssertTrue(result.details.dropFirst(previous.details.count).contains {
+                $0.id == id && $0.viewerID == viewer && $0.viewer && $0.status == 200
+            })
+            remote.press(.menu)
+            XCTAssertTrue(details.waitForNonExistence(timeout: 8) && favorites.exists, app.debugDescription)
+            waitForFocus(chosen)
+            if let label { XCTAssertEqual(format.value as? String, label) }
+        }
+        func switchToPeer() {
+            tab("Home")
+            let home = app.navigationBars["Home"].firstMatch
+            let accounts = home.buttons["Switch or Add Account"].firstMatch
+            let together = home.buttons["Watch Together"].firstMatch
+            for _ in 0..<9 where !focused(accounts) {
+                if focused(together) { remote.press(.left) }
+                else if app.tabBars.buttons["Home"].hasFocus { remote.press(.down) }
+                else { remote.press(.up) }
+            }
+            waitForFocus(accounts)
+            remote.press(.select)
+            let chooser = app.navigationBars["Connect to a Server"].firstMatch
+            XCTAssertTrue(chooser.waitForExistence(timeout: 8), app.debugDescription)
+            let row = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", peerName + ",")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<12 where !focused(row) { remote.press(.up) }
+            move(.down, to: row, attempts: 6)
+            remote.press(.select)
+            XCTAssertTrue(chooser.waitForNonExistence(timeout: 10) && home.waitForExistence(timeout: 10), app.debugDescription)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        openLibrary(stock.libraryName)
+        XCTAssertFalse(app.cells[stock.privateLibraryName].exists)
+        openFavorites()
+        XCTAssertTrue(format.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertEqual(format.value as? String, "All")
+        let favoriteIDs = [stock.book, stock.audiobook, stock.comic]
+        XCTAssertFalse(row(stock.privateBook).exists || row(stock.peerComic).exists)
+        for (label, id) in [("Books", stock.book), ("Audiobooks", stock.audiobook), ("Comics", stock.comic)] {
+            chooseFormat(label)
+            XCTAssertFalse(favoriteIDs.filter { $0 != id }.map(row).contains(where: \.exists))
+            XCTAssertFalse(row(stock.privateBook).exists || row(stock.peerComic).exists)
+            try await verifyDetails(id, as: stock.viewer, format: label)
+        }
+        closeFavorites()
+
+        switchToPeer()
+        openLibrary(stock.libraryName)
+        openFavorites()
+        XCTAssertTrue(row(stock.peerComic).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(format.exists || row(stock.privateBook).exists || favoriteIDs.map(row).contains(where: \.exists))
+        try await verifyDetails(stock.peerComic, as: stock.peer)
+        closeFavorites()
+
+        openLibrary(stock.privateLibraryName)
+        openFavorites()
+        XCTAssertTrue(row(stock.privateBook).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(format.exists || row(stock.peerComic).exists || favoriteIDs.map(row).contains(where: \.exists))
+        try await verifyDetails(stock.privateBook, as: stock.peer)
+        closeFavorites()
+
+        let final = try await receipt()
+        XCTAssertEqual(final.formatPages.filter { $0.viewerID == stock.viewer }.map(\.offset), ["0", "60"])
+        XCTAssertEqual(final.formatPages.filter { $0.viewerID == stock.peer }.map(\.library), [stock.library, stock.privateLibrary])
+        XCTAssertTrue(final.formatPages.allSatisfy(\.authorized))
+        XCTAssertEqual(Set(final.details.filter { $0.viewerID == stock.viewer }.map(\.id)), Set(favoriteIDs))
+        XCTAssertEqual(Set(final.details.filter { $0.viewerID == stock.peer }.map(\.id)), [stock.peerComic, stock.privateBook])
+        XCTAssertTrue(final.mediaReads.isEmpty && final.mutations.isEmpty)
+    }
+
     // Flutter BookTitlesScreen format pills and same-title Back from the opened title panel.
     @MainActor
     func testAppleTVStockJellyfinBookTitlesKeepFormatAndExactSiriFocus() async throws {

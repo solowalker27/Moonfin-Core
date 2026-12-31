@@ -844,6 +844,7 @@ struct LibraryItemsView: View {
         case alphabet
         case bookSeries
         case bookTitles
+        case bookFavorites
         case favoriteMediaType
         case genreLibraryScope
         case genres
@@ -1420,7 +1421,9 @@ struct LibraryItemsView: View {
             JellyfinBookTitlesView(scope: route.scope, kind: route.kind, isCurrent: { localBooksScope == route.scope }, open: open)
                 #if os(tvOS)
                 .onAppear {
-                    if localBooksScope == route.scope { tvBookReturn = (route.scope, .bookTitles) }
+                    if localBooksScope == route.scope {
+                        tvBookReturn = (route.scope, route.kind == .favorites ? .bookFavorites : .bookTitles)
+                    }
                 }
                 #endif
         }
@@ -1586,6 +1589,11 @@ struct LibraryItemsView: View {
             }
             .accessibilityIdentifier("catalog.library.books-series")
             .focused($browseFocus, equals: .bookSeries)
+            NavigationLink(value: JellyfinBookTitles.Route(scope: localBooksScope, kind: .favorites)) {
+                Label("Favorites", systemImage: "heart")
+            }
+            .accessibilityIdentifier("catalog.library.books-favorites")
+            .focused($browseFocus, equals: .bookFavorites)
         }
         if tvFavoriteScope != nil {
             Menu {
