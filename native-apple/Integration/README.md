@@ -1447,6 +1447,8 @@ For composition, run the fixture with `--friends photosend` and set `TEST_RUNNER
 
 Use a fresh `--friends photosend` fixture, the same synthetic PNG, and `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_EMOJI_FIXTURE_URL` for `AchievementFriendsUITests/testChoosesAToneVariantAndDeletesItInThePhotoCaptionWithoutSending`. The signed test selects caption text, replaces it with a skin-tone emoji, verifies Recent, deletes one composed character and keeps the staged attachment without sending it.
 
+Use `--friends notifications` and `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_NOTIFICATIONS_FIXTURE_URL` for `AchievementFriendsUITests/testForegroundMessagesUsesOwnedNotificationSettingAndFreshVisibleAnnouncements`. The explicit Achievement Badges provider contract supplies deterministic summaries, two profile scopes, fresh full-document preferences and an authorized directory. The signed iPhone verifies the Friends Privacy setting, foreground Messages banners, no historical or own replay, hidden and blocked participants, a quiet open thread, and disabled or switched-profile behavior. This fixture observes the in-app banner and the exact preference writes. Remote or system notification delivery requires separate verification.
+
 Use `--friends directblocklost` and `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_DIRECTBLOCK_FIXTURE_URL` for `AchievementFriendsUITests/testBlocksOnlyTheSelectedDirectParticipantAfterCheckingTheLostReceipt`. The fixture checks for zero writes on cancel, one exact block, and read-only recovery after losing the response. The signed test verifies that the affected preview is masked and the same group remains available.
 
 ```sh

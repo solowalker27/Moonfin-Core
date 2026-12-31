@@ -5,12 +5,30 @@ struct AchievementMessagesInbox: Sendable {
     let threads: [AchievementMessageThread]
     let names: [String: String]
     let blocked: AchievementBlockedUsers?
+    let isComplete: Bool
 
-    init(id: UUID = UUID(), threads: [AchievementMessageThread], names: [String: String], blocked: AchievementBlockedUsers?) {
+    init(id: UUID = UUID(), threads: [AchievementMessageThread], names: [String: String], blocked: AchievementBlockedUsers?,
+         isComplete: Bool = false) {
         self.id = id
         self.threads = threads
         self.names = names
         self.blocked = blocked
+        self.isComplete = isComplete
+    }
+
+    @MainActor
+    static func fetch(client: AchievementsClient, whileCurrent: () -> Bool) async -> Self? {
+        guard whileCurrent(), !Task.isCancelled, let listed = await client.messageThreads(),
+              whileCurrent(), !Task.isCancelled else { return nil }
+        if listed.threads.isEmpty {
+            return .init(threads: [], names: [:], blocked: nil, isComplete: listed.isComplete)
+        }
+        async let directoryRequest = client.friendDirectory()
+        async let blockedRequest = client.blockedUsers()
+        let (directory, blocked) = await (directoryRequest, blockedRequest)
+        guard whileCurrent(), !Task.isCancelled else { return nil }
+        return .init(threads: listed.threads, names: names(from: directory, excluding: client.server.session.userID),
+                     blocked: blocked, isComplete: listed.isComplete && directory != nil && blocked != nil)
     }
 
     static func names(from directory: AchievementFriendDirectory?, excluding userID: String) -> [String: String] {
@@ -35,10 +53,73 @@ struct AchievementMessagesInbox: Sendable {
         return thread.knowsParticipants
     }
 
+    func permits(_ announcement: AchievementIncomingMessage) -> Bool {
+        isComplete && stillContains(announcement.thread) &&
+            threads.contains { $0.id == announcement.thread.id && !$0.lastFromMe && $0.unreadCount > 0 &&
+                $0.lastAt == announcement.thread.lastAt && showsPreview(for: $0) }
+    }
+
     func showsPreview(for thread: AchievementMessageThread) -> Bool {
         if thread.kind == .dm { return directName(of: thread) != nil }
         return thread.lastFromMe || (thread.knowsParticipants && !thread.participantIDs.isEmpty
             && thread.participantIDs.allSatisfy { name(for: $0) != nil })
+    }
+}
+
+struct AchievementIncomingMessage {
+    let thread: AchievementMessageThread
+    let title: String
+    let preview: String
+}
+
+struct AchievementIncomingMessageTracker {
+    private var seen: [String: AchievementMessageThread]?
+    private var lastTimestamp: Date?
+
+    mutating func reset() {
+        seen = nil
+        lastTimestamp = nil
+    }
+
+    mutating func observe(_ inbox: AchievementMessagesInbox) -> AchievementIncomingMessage? {
+        guard inbox.isComplete, inbox.threads.isEmpty || inbox.blocked != nil else {
+            reset()
+            return nil
+        }
+        let previous = seen
+        let cutoff = lastTimestamp
+        seen = Dictionary(uniqueKeysWithValues: inbox.threads.map { ($0.id, $0) })
+        if let highest = inbox.threads.compactMap(\.lastAt).max(), cutoff.map({ highest > $0 }) ?? true {
+            lastTimestamp = highest
+        }
+        guard let previous else { return nil }
+        let ordered = inbox.threads.sorted { ($0.lastAt ?? .distantPast) > ($1.lastAt ?? .distantPast) }
+        for thread in ordered where !thread.lastFromMe && thread.unreadCount > 0 && inbox.showsPreview(for: thread) {
+            let isNew: Bool
+            if let before = previous[thread.id] {
+                guard before.kind == thread.kind, before.directPartnerID == thread.directPartnerID,
+                      before.knowsParticipants, thread.knowsParticipants,
+                      Set(before.participantIDs) == Set(thread.participantIDs) else { continue }
+                if let last = thread.lastAt, let old = before.lastAt, last < old { continue }
+                isNew = thread.unreadCount > before.unreadCount || thread.lastAt.map { $0 > (before.lastAt ?? .distantPast) } == true
+            } else {
+                isNew = cutoff.map { boundary in thread.lastAt.map { $0 > boundary } == true } ?? true
+            }
+            guard isNew else { continue }
+            let title = inbox.directName(of: thread) ?? thread.title ?? String(localized: "Messages")
+            let preview: String
+            if thread.hasAttachment && (thread.lastMessage.isEmpty || thread.lastMessage == "[image]") {
+                preview = String(localized: "Photo")
+            } else if thread.hasItem && (thread.lastMessage.isEmpty || thread.lastMessage == "[recommendation]") {
+                preview = String(localized: "Recommendation")
+            } else if !thread.lastMessage.isEmpty {
+                preview = thread.lastMessage
+            } else {
+                continue
+            }
+            return AchievementIncomingMessage(thread: thread, title: title, preview: preview)
+        }
+        return nil
     }
 }
 
@@ -55,23 +136,11 @@ final class AchievementMessagesState {
         let id = UUID()
         requestID = id
         unlistedDirect = nil
-        let listed = await client.messageThreads()
+        let latest = await AchievementMessagesInbox.fetch(client: client, whileCurrent: {
+            self.requestID == id && whileCurrent()
+        })
         guard requestID == id, whileCurrent(), !Task.isCancelled else { return }
-        guard let listed else {
-            inbox = nil
-            hasLoaded = true
-            return
-        }
-        if listed.threads.isEmpty {
-            inbox = AchievementMessagesInbox(threads: [], names: [:], blocked: nil)
-        } else {
-            async let directoryRequest = client.friendDirectory()
-            async let blockedRequest = client.blockedUsers()
-            let (directory, blocked) = await (directoryRequest, blockedRequest)
-            guard requestID == id, whileCurrent(), !Task.isCancelled else { return }
-            let names = AchievementMessagesInbox.names(from: directory, excluding: client.server.session.userID)
-            inbox = AchievementMessagesInbox(threads: listed.threads, names: names, blocked: blocked)
-        }
+        inbox = latest
         hasLoaded = true
     }
 
@@ -153,6 +222,12 @@ struct AchievementMessagesView: View {
     @Environment(Accounts.self) private var accounts
     @State private var state = AchievementMessagesState()
     @State private var opensNewGroup = false
+    #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var inboxVisible = false
+    @State private var announcementRun: UUID?
+    @State private var announcement: AchievementIncomingMessage?
+    #endif
 
     var body: some View {
         Group {
@@ -203,6 +278,20 @@ struct AchievementMessagesView: View {
                                     creation: groupCreation, messages: state, delivery: delivery, groupInfo: groupInfo)
         }
         .task { if !state.hasLoaded { await load() } }
+        #if os(iOS)
+        .onAppear { inboxVisible = true }
+        .onDisappear {
+            inboxVisible = false
+            announcementRun = nil
+            announcement = nil
+        }
+        .task(id: canObserveMessages) {
+            if canObserveMessages { await observeMessages() }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if canObserveMessages, let announcement { incomingMessageBanner(announcement) }
+        }
+        #endif
     }
 
     private var allowsProfile: Bool { configuration.showsFriends && profileScope.allows(in: accounts) }
@@ -210,6 +299,63 @@ struct AchievementMessagesView: View {
     private func load() async {
         await state.load(client: client, configuration: configuration, whileCurrent: { allowsProfile })
     }
+
+    #if os(iOS)
+    private var canObserveMessages: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && allowsProfile && inboxVisible && scenePhase == .active
+    }
+
+    private func observeMessages() async {
+        let run = UUID()
+        announcementRun = run
+        defer {
+            if announcementRun == run {
+                announcementRun = nil
+                announcement = nil
+            }
+        }
+        var tracker = AchievementIncomingMessageTracker()
+        func isCurrent() -> Bool { canObserveMessages && announcementRun == run && !Task.isCancelled }
+        while isCurrent() {
+            guard await client.friendPrivacy()?[.messageNotifications] == true, isCurrent() else { return }
+            if let latest = await AchievementMessagesInbox.fetch(client: client, whileCurrent: isCurrent), isCurrent() {
+                if let announcement, !latest.permits(announcement) { self.announcement = nil }
+                if let newMessage = tracker.observe(latest) { announcement = newMessage }
+            } else {
+                tracker.reset()
+                if isCurrent() { announcement = nil }
+            }
+            do {
+                try await Task.sleep(for: .seconds(6))
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func incomingMessageBanner(_ message: AchievementIncomingMessage) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "bubble.left.fill").foregroundStyle(.tint).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message.title).font(.headline)
+                Text(message.preview).font(.subheadline).lineLimit(2)
+            }
+            Spacer()
+            Button {
+                announcement = nil
+            } label: {
+                Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly)
+            }
+            .accessibilityIdentifier("achievements.messages.incoming.dismiss")
+        }
+        .padding(12)
+        .background(.regularMaterial, in: .rect(cornerRadius: 16))
+        .padding(.horizontal)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("achievements.messages.incoming")
+    }
+    #endif
 
     private func threadRow(_ thread: AchievementMessageThread, inbox: AchievementMessagesInbox) -> some View {
         HStack(alignment: .firstTextBaseline) {

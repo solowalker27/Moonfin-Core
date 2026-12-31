@@ -1378,6 +1378,133 @@ final class AchievementFriendsUITests: XCTestCase {
 
     // The Flutter Friends privacy screen reads and edits the profile's
     // presence and viewing visibility rules independently.
+    func testForegroundMessagesUsesOwnedNotificationSettingAndFreshVisibleAnnouncements() async throws {
+        struct NotificationTrace: Decodable {
+            let notificationTrace: [String]
+            let notificationPreferences: Preferences
+            let privacyPosts: [String]
+            let messagePosts: [String]
+            let writes: [String]
+
+            struct Preferences: Decodable {
+                let MessageNotifications: Bool
+                let HideFromLeaderboard: Bool
+                let Language: String
+            }
+        }
+        let root = try fixture("NOTIFICATIONS")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        defer { app.terminate() }
+        let banner = app.descendants(matching: .any)["achievements.messages.incoming"].firstMatch
+        let closeBanner = app.buttons["achievements.messages.incoming.dismiss"].firstMatch
+        let direct = app.buttons["achievements.messages.thread." + String(repeating: "1", count: 32)].firstMatch
+
+        func trace() async throws -> NotificationTrace {
+            let (data, _) = try await URLSession.shared.data(from: root.appending(path: "fixture/state"))
+            return try JSONDecoder().decode(NotificationTrace.self, from: data)
+        }
+        func awaitTrace(_ expected: String, count: Int = 1) async throws {
+            for _ in 0..<85 {
+                if try await trace().notificationTrace.filter({ $0 == expected }).count >= count { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTFail("The fixture did not see \(expected).")
+        }
+        func usePhase(_ phase: String) async throws {
+            var parts = URLComponents(url: root.appending(path: "fixture/notification-phase"), resolvingAgainstBaseURL: false)!
+            parts.queryItems = [URLQueryItem(name: "phase", value: phase)]
+            var request = URLRequest(url: try XCTUnwrap(parts.url))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+        func expectAnnouncement(_ preview: String) {
+            XCTAssertTrue(banner.waitForExistence(timeout: 16), app.debugDescription)
+            XCTAssertTrue(banner.staticTexts[preview].exists, banner.debugDescription)
+            XCTAssertTrue(banner.staticTexts["Grace"].exists, banner.debugDescription)
+            closeBanner.tap()
+            XCTAssertTrue(banner.waitForNonExistence(timeout: 5))
+        }
+
+        try openFriends(in: app)
+        try openPrivacy(in: app)
+        let notifications = privacySwitch("MessageNotifications", in: app)
+        XCTAssertTrue(notifications.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(notifications.value as? String, "1")
+        back("Friends", in: app)
+        try openInbox(in: app)
+        XCTAssertTrue(direct.waitForExistence(timeout: 8), app.debugDescription)
+        try await awaitTrace("threads:baseline", count: 2)
+        XCTAssertFalse(banner.exists)
+        try await usePhase("fresh")
+        expectAnnouncement("Verified incoming fixture message")
+        try await usePhase("ignored")
+        try await awaitTrace("threads:ignored")
+        XCTAssertFalse(banner.exists)
+        reveal(direct, in: app)
+        direct.tap()
+        XCTAssertTrue(app.navigationBars["Grace"].waitForExistence(timeout: 8), app.debugDescription)
+        try await usePhase("open")
+        try await Task.sleep(for: .seconds(7))
+        let whileOpen = try await trace()
+        XCTAssertFalse(whileOpen.notificationTrace.contains("threads:open"))
+        XCTAssertFalse(banner.exists)
+        back("Messages", in: app)
+        try await awaitTrace("threads:open")
+        XCTAssertFalse(banner.exists)
+
+        back("Friends", in: app)
+        try openPrivacy(in: app)
+        await changePrivacySwitch(notifications, to: "0", in: app)
+        try await usePhase("muted")
+        back("Friends", in: app)
+        try openInbox(in: app)
+        XCTAssertTrue(direct.waitForExistence(timeout: 8), app.debugDescription)
+        try await awaitTrace("threads:muted")
+        XCTAssertFalse(banner.exists)
+        back("Friends", in: app)
+        try openPrivacy(in: app)
+        await changePrivacySwitch(notifications, to: "1", in: app)
+        back("Friends", in: app)
+        try openInbox(in: app)
+        XCTAssertTrue(direct.waitForExistence(timeout: 8), app.debugDescription)
+        try await awaitTrace("threads:muted", count: 3)
+        XCTAssertFalse(banner.exists)
+        try await usePhase("resumed")
+        expectAnnouncement("Re-enabled incoming fixture message")
+        back("Friends", in: app)
+        back("Achievements", in: app)
+        back("Settings", in: app)
+        let switcher = app.buttons["Switch or Add Account"].firstMatch
+        for _ in 0..<8 where !switcher.isHittable { app.swipeDown() }
+        XCTAssertTrue(switcher.isHittable, app.debugDescription)
+        switcher.tap()
+        for (field, value) in [(app.textFields["login.address"], root.absoluteString), (app.textFields["login.username"], "peer")] {
+            reveal(field, in: app)
+            if field.value as? String != value {
+                field.tap()
+                field.typeText(value)
+            }
+        }
+        let signIn = app.buttons["login.signIn"].firstMatch
+        reveal(signIn, in: app)
+        signIn.tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        try await awaitTrace("login:peer")
+        XCTAssertFalse(banner.exists)
+
+        let observed = try await trace()
+        XCTAssertEqual(observed.privacyPosts, ["MessageNotifications", "MessageNotifications"])
+        XCTAssertTrue(observed.notificationPreferences.MessageNotifications)
+        XCTAssertTrue(observed.notificationPreferences.HideFromLeaderboard)
+        XCTAssertEqual(observed.notificationPreferences.Language, "en")
+        XCTAssertFalse(observed.notificationTrace.contains { $0.hasPrefix("unexpected-peer-social-read:") })
+        XCTAssertTrue(observed.messagePosts.isEmpty)
+        XCTAssertTrue(observed.writes.isEmpty)
+    }
+
+    // Existing visibility flags use the same fresh one-field write contract.
     func testFriendsPrivacySavesOnlySelectedFlagsAndReadsBackAfterEachEdit() async throws {
         let root = try fixture("PRIVACY")
         let app = openAchievements(at: root.absoluteString)

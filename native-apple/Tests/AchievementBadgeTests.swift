@@ -509,6 +509,77 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertThrowsError(try client(.plex).request(.removeFriend("target")))
     }
 
+    func testIncomingMessageAnnouncementsRequireFreshVisibleNewUnreadThreads() throws {
+        let visible = String(repeating: "a", count: 32)
+        let blocked = String(repeating: "b", count: 32)
+        let missing = String(repeating: "c", count: 32)
+
+        func thread(_ id: String, from person: String, text: String, day: Int, unread: Int, own: Bool = false)
+            throws -> AchievementMessageThread {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "conversationId": id, "type": "dm", "otherUserId": person,
+                "participants": [["userId": person]], "lastMessage": text, "lastFromMe": own,
+                "lastAt": "2026-12-0\(day)T00:00:00Z", "unreadCount": unread,
+            ])
+            return try JSONDecoder().decode(AchievementMessageThread.self, from: data)
+        }
+        func inbox(_ rows: [AchievementMessageThread], complete: Bool = true, disclosesBlocks: Bool = true) throws
+            -> AchievementMessagesInbox {
+            let data = try JSONSerialization.data(withJSONObject: ["Blocked": [blocked]])
+            let list = disclosesBlocks ? try JSONDecoder().decode(AchievementBlockedUsers.self, from: data) : nil
+            return AchievementMessagesInbox(threads: rows, names: [visible: "Verified Friend", blocked: "Blocked Name"],
+                                            blocked: list, isComplete: complete)
+        }
+
+        let known = String(repeating: "1", count: 32)
+        let initial = try thread(known, from: visible, text: "Historical", day: 1, unread: 2)
+        let newest = try thread(known, from: visible, text: "Authorized incoming", day: 3, unread: 2)
+        let own = try thread(String(repeating: "2", count: 32), from: visible, text: "Own unread anomaly", day: 4, unread: 3, own: true)
+        let blockedMessage = try thread(String(repeating: "3", count: 32), from: blocked, text: "Blocked preview", day: 5, unread: 4)
+        let hidden = try thread(String(repeating: "4", count: 32), from: missing, text: "Undisclosed preview", day: 6, unread: 3)
+        let seen = try thread(String(repeating: "5", count: 32), from: visible, text: "Already read", day: 7, unread: 0)
+        var tracker = AchievementIncomingMessageTracker()
+        XCTAssertNil(tracker.observe(try inbox([initial])))
+        let next = try inbox([newest, own, blockedMessage, hidden, seen])
+        let announcement = tracker.observe(next)
+        XCTAssertEqual(announcement?.title, "Verified Friend")
+        XCTAssertEqual(announcement?.preview, "Authorized incoming")
+        let active = try XCTUnwrap(announcement)
+        XCTAssertTrue(next.permits(active))
+        XCTAssertFalse(try inbox([newest], disclosesBlocks: false).permits(active))
+        XCTAssertFalse(try inbox([own, blockedMessage]).permits(active))
+        XCTAssertNil(tracker.observe(next))
+        XCTAssertNil(tracker.observe(try inbox([initial], complete: false)))
+        XCTAssertNil(tracker.observe(next))
+        XCTAssertNil(tracker.observe(try inbox([initial], disclosesBlocks: false)))
+        XCTAssertNil(tracker.observe(next))
+        tracker.reset()
+        XCTAssertNil(tracker.observe(try inbox([newest])))
+        let replacement = try thread(known, from: blocked, text: "Reused conversation identity", day: 8, unread: 4)
+        XCTAssertNil(tracker.observe(try inbox([replacement])))
+    }
+
+    @MainActor
+    func testMessageNotificationsChangesOnlyAdvertisedBooleanAndChecksFreshReadback() async throws {
+        let configuration = try decode(AchievementConfiguration.self, "{}")
+        let fixture = PrivacyTransport(notifications: true)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let state = AchievementFriendPrivacyState()
+        await state.load(client: jellyfin, configuration: configuration, whileCurrent: { true })
+        XCTAssertEqual(state.privacy?[.messageNotifications], false)
+        // The test transport updates this bit on the first fresh read.
+        await state.set(.messageNotifications, to: true, client: jellyfin, configuration: configuration, whileCurrent: { true })
+        XCTAssertEqual(state.privacy?[.messageNotifications], true)
+        await state.set(.messageNotifications, to: false, client: jellyfin, configuration: configuration, whileCurrent: { true })
+        XCTAssertEqual(state.privacy?[.messageNotifications], false)
+        let methods = await fixture.methods
+        XCTAssertEqual(methods, ["GET", "GET", "GET", "POST", "GET"])
+        let unsupported = try AchievementFriendPrivacy(data: Data(#"{"HideNowPlaying":true,"MessageNotifications":1}"#.utf8))
+        XCTAssertNil(unsupported[.messageNotifications])
+        XCTAssertThrowsError(try unsupported.changing(.messageNotifications, to: true))
+    }
+
     @MainActor
     func testFriendsPrivacyEditsOneFreshKeyAndPublishesConfirmedReadback() async throws {
         let configuration = try decode(AchievementConfiguration.self, "{}")
@@ -3179,13 +3250,17 @@ private actor RemovalTransport {
 private actor PrivacyTransport {
     enum Mode { case saved, refused, unchanged }
     let mode: Mode
+    let notifications: Bool
     private(set) var methods: [String] = []
     private var preferences: [String: Any] = [
         "AppearOffline": false, "HideNowPlaying": false, "HideLastWatched": true,
         "MessageNotifications": false, "HideFromLeaderboard": true, "RankLayout": ["Initial", NSNull()],
     ]
 
-    init(mode: Mode = .saved) { self.mode = mode }
+    init(mode: Mode = .saved, notifications: Bool = false) {
+        self.mode = mode
+        self.notifications = notifications
+    }
 
     func reply(to request: URLRequest) throws -> Data {
         let method = try XCTUnwrap(request.httpMethod)
@@ -3197,7 +3272,8 @@ private actor PrivacyTransport {
             XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
             let submitted = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
             var expected = preferences
-            expected["AppearOffline"] = true
+            if notifications { expected["MessageNotifications"] = false }
+            else { expected["AppearOffline"] = true }
             XCTAssertEqual(NSDictionary(dictionary: submitted), NSDictionary(dictionary: expected))
             if mode == .saved { preferences = submitted }
             return Data((mode == .refused ? #"{"Success":false}"# : #"{"Success":true}"#).utf8)

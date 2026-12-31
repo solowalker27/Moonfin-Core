@@ -6,6 +6,7 @@ struct AchievementFriendPrivacy: Sendable {
         case appearOffline = "AppearOffline"
         case hideNowPlaying = "HideNowPlaying"
         case hideLastWatched = "HideLastWatched"
+        case messageNotifications = "MessageNotifications"
 
         var id: String { rawValue }
     }
@@ -123,11 +124,19 @@ struct AchievementFriendPrivacyView: View {
 
     private var allowsProfile: Bool { configuration.showsFriends && profileScope.allows(in: accounts) }
 
+    private var supportsIncomingAnnouncements: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
     private func preferences(_ privacy: AchievementFriendPrivacy) -> some View {
         List {
             Section {
                 ForEach(AchievementFriendPrivacy.Option.allCases) { option in
-                    if let value = privacy[option] {
+                    if let value = privacy[option], option != .messageNotifications || supportsIncomingAnnouncements {
                         Toggle(isOn: binding(for: option, currentValue: value)) { option.label }
                             .disabled(friends.isUpdating || friends.needsBlockRefresh || state.needsRefresh)
                             .accessibilityIdentifier("achievements.friends.privacy.\(option.rawValue)")
@@ -192,6 +201,13 @@ private extension AchievementFriendPrivacy.Option {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Hide My Last Watched")
                 Text("Friends won't see what you watched last while you're offline").font(.subheadline).foregroundStyle(.secondary)
+            }
+        case .messageNotifications:
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Message Notifications")
+                Text("Show a banner for new messages while Messages is open.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
         }
     }

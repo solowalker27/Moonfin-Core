@@ -109,6 +109,13 @@ NATIVE_TRANSLATIONS = {
         "it": "Problema segnalato",
         "ja": "問題を報告しました",
     },
+    "Show a banner for new messages while Messages is open.": {
+        "de": "Neue Nachrichten als Banner anzeigen, solange Nachrichten geöffnet ist.",
+        "es": "Mostrar un aviso de mensajes nuevos mientras Mensajes está abierto.",
+        "fr": "Afficher une bannière pour les nouveaux messages lorsque Messages est ouvert.",
+        "it": "Mostra un banner per i nuovi messaggi quando Messaggi è aperto.",
+        "ja": "「メッセージ」を開いている間、新着メッセージをバナーで表示します。",
+    },
     "Issue Reporting Unavailable": {
         "de": "Problemmeldung nicht verfügbar",
         "es": "No se puede notificar el problema",
