@@ -3,6 +3,36 @@ import XCTest
 @testable import MoonfinNative
 
 final class LibraryBrowsingPreferencesTests: XCTestCase {
+
+    #if os(tvOS)
+    func testBookAuthorsKeepDistinctCreditIdentitiesAndIgnoreNonAuthors() throws {
+        let data = Data("""
+        {
+          "TotalRecordCount": 6,
+          "Items": [
+            {"Id":"b1","Name":"One","Type":"Book","People":[{"Id":"p1","Name":"Avery Same","Type":"Author"}]},
+            {"Id":"b2","Name":"Two","Type":"Book","People":[{"Id":"p2","Name":"Avery Same","Role":"Author"}]},
+            {"Id":"b3","Name":"Three","Type":"AudioBook","People":[{"Id":"p1","Name":"Avery Same","Type":"Author"}],
+              "AlbumArtist":"Avery Same","Artists":["Avery Same"],"ArtistItems":[{"Id":"mirror","Name":"Avery Same"}]},
+            {"Id":"b4","Name":"Four","Type":"AudioBook","Artists":["Avery Same"],
+              "AlbumArtists":[{"Id":"a4","Name":"Avery Same"}],"ArtistItems":[{"Id":"a4","Name":"Avery Same"}]},
+            {"Id":"b5","Name":"Five","Type":"AudioBook","AlbumArtist":"Avery Same"},
+            {"Id":"b6","Name":"Six","Type":"Book","People":[{"Id":"pencil","Name":"Illustrator","Type":"Penciller"}]}
+          ]
+        }
+        """.utf8)
+        let page = try JSONDecoder().decode(JellyfinBookAuthors.Page.self, from: data)
+        let groups = JellyfinBookAuthors.groups(titles: page.media.items, credits: page.credits)
+        let memberships = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.titles.map(\.id)) })
+        XCTAssertEqual(memberships, [
+            .person("p1"): ["b1", "b3"],
+            .person("p2"): ["b2"],
+            .artist("a4"): ["b4"],
+            .name("avery same"): ["b5"],
+        ])
+        XCTAssertEqual(Set(groups.map(\.name)), ["Avery Same"])
+    }
+    #endif
     @MainActor
     func testJellyfinLibraryPosterPreferencesAndExactViewerWatchData() throws {
         let decoder = JSONDecoder()

@@ -701,6 +701,200 @@ final class CompressedComicReaderUITests: XCTestCase {
 
     // Flutter BookTitlesScreen format pills and same-title Back from the opened title panel.
     @MainActor
+    func testAppleTVStockJellyfinBookAuthorsKeepsScopedCreditsAndSiriFocus() async throws {
+        struct Stock: Decodable {
+            struct Authors: Decodable { let riley: String; let morgan: String; let jordan: String }
+            struct Books: Decodable {
+                let epub: String
+                let comic: String
+                let other: String
+                let audiobook: String
+                let uncredited: String
+                let foreign: String
+            }
+            let viewer: String
+            let library: String
+            let libraryTitle: String
+            let authorIDs: Authors
+            let bookIDs: Books
+            let audioMirrorID: String
+            let scopePageSizes: [Int]
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable {
+                let route: String
+                let authorized: Bool
+                let parent: String?
+                let offset: Int
+                let types: String?
+                let status: Int
+            }
+            struct Details: Decodable { let item: String; let authorized: Bool; let status: Int }
+            let pages: [Page]
+            let details: [Details]
+            let mediaReads: [String]
+            let writes: [String]
+            let globalCreditReads: [String]
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_BOOK_AUTHORS_"
+        guard let address = env[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env[prefix + "KEY"], let encoded = env[prefix + "STOCK"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV Books Authors fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(encoded.utf8))
+        XCTAssertEqual(stock.scopePageSizes, [60, 2])
+        func receipt(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observe(_ message: String, _ ready: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(14)
+            var result = try await receipt()
+            while !ready(result), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(130))
+                result = try await receipt()
+            }
+            XCTAssertTrue(ready(result), message)
+            return result
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        let catalog = app.navigationBars["Libraries"].firstMatch
+        let library = app.navigationBars[stock.libraryTitle].firstMatch
+        let ownedBooks = app.cells[stock.libraryTitle].firstMatch
+        let browseActions = ["titles", "series", "favorites", "authors"].map {
+            app.buttons["catalog.library.books-" + $0].firstMatch
+        }
+        let browseAuthors = browseActions[3]
+        let page = app.navigationBars["Authors"].firstMatch
+        let details = app.navigationBars["Details"].firstMatch
+        let retry = app.buttons["Try Again"].firstMatch
+
+        func author(_ id: String) -> XCUIElement {
+            app.buttons["books.authors.credit.person." + id].firstMatch
+        }
+        func title(_ id: String) -> XCUIElement {
+            app.buttons["books.authors.item." + id].firstMatch
+        }
+        func focused(_ target: XCUIElement) -> Bool {
+            guard target.exists, target.frame.intersects(app.frame) else { return false }
+            if target.hasFocus || target.otherElements.allElementsBoundByIndex.contains(where: \.hasFocus) { return true }
+            let cell = target.identifier.isEmpty ? app.cells[target.label].firstMatch
+                : app.cells.containing(.any, identifier: target.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.otherElements.allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func focus(_ target: XCUIElement, moves: [XCUIRemote.Button]) {
+            for move in moves where !focused(target) { remote.press(move) }
+            XCTAssertTrue(focused(target), "Expected native focus on \(target.identifier).\n\(app.debugDescription)")
+        }
+        func expectFocus(_ target: XCUIElement) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !focused(target), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertTrue(focused(target), app.debugDescription)
+        }
+        func openTitle(_ id: String) async throws {
+            let chosen = title(id)
+            XCTAssertTrue(chosen.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(focused(chosen), app.debugDescription)
+            let before = try await receipt()
+            remote.press(.select)
+            XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+            _ = try await observe("Native title Details opens the exact authorized member and never another author’s title.") {
+                $0.details.dropFirst(before.details.count).contains { $0.item == id && $0.authorized && $0.status == 200 }
+            }
+            remote.press(.menu)
+            XCTAssertTrue(details.waitForNonExistence(timeout: 8) && page.exists, app.debugDescription)
+            try await expectFocus(chosen)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        for _ in 0..<16 where !focused(home) && !focused(libraries) { remote.press(.up) }
+        focus(libraries, moves: Array(repeating: .right, count: 6))
+        if !catalog.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(catalog.waitForExistence(timeout: 8), app.debugDescription)
+        focus(ownedBooks, moves: Array(repeating: .down, count: 12))
+        remote.press(.select)
+        XCTAssertTrue(library.waitForExistence(timeout: 8) && browseAuthors.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<10 where !browseActions.contains(where: focused) { remote.press(.up) }
+        for _ in 0..<6 where !focused(browseAuthors) {
+            let previous = browseActions.first(where: focused)
+            remote.press(previous.map { $0.frame.midX > browseAuthors.frame.midX } == true ? .left : .right)
+        }
+        XCTAssertTrue(focused(browseAuthors), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(page.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Book Authors Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await receipt()
+        XCTAssertTrue(refused.pages.contains {
+            $0.route == "/Users/" + stock.viewer + "/Items" && $0.parent == stock.library && $0.authorized && $0.status == 403
+        })
+        XCTAssertFalse(author(stock.authorIDs.riley).exists, app.debugDescription)
+
+        _ = try await receipt("allow-credits")
+        focus(retry, moves: [.down, .up, .down])
+        remote.press(.select)
+        let riley = author(stock.authorIDs.riley)
+        let morgan = author(stock.authorIDs.morgan)
+        let jordan = author(stock.authorIDs.jordan)
+        XCTAssertTrue(riley.waitForExistence(timeout: 10) && morgan.exists && jordan.exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["books.authors.credit.artist." + stock.audioMirrorID].exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["Taylor Ink"].exists, app.debugDescription)
+        XCTAssertLessThan(jordan.frame.minY, morgan.frame.minY)
+        XCTAssertLessThan(morgan.frame.minY, riley.frame.minY)
+
+        focus(riley, moves: [.down, .left, .down, .down, .down, .up, .down])
+        remote.press(.select)
+        let epub = title(stock.bookIDs.epub)
+        let comic = title(stock.bookIDs.comic)
+        XCTAssertTrue(epub.waitForExistence(timeout: 8) && comic.exists, app.debugDescription)
+        XCTAssertFalse(title(stock.bookIDs.foreign).exists || title(stock.bookIDs.uncredited).exists
+                       || title(stock.bookIDs.other).exists || title(stock.bookIDs.audiobook).exists, app.debugDescription)
+        try await expectFocus(epub)
+        try await openTitle(stock.bookIDs.epub)
+        focus(comic, moves: [.down, .down])
+        try await openTitle(stock.bookIDs.comic)
+
+        focus(morgan, moves: [.left, .left, .up, .up, .down])
+        remote.press(.select)
+        let other = title(stock.bookIDs.other)
+        XCTAssertTrue(other.waitForExistence(timeout: 8) && !comic.exists, app.debugDescription)
+        try await expectFocus(other)
+        try await openTitle(stock.bookIDs.other)
+
+        focus(jordan, moves: [.left, .left, .up, .up, .down])
+        remote.press(.select)
+        let audiobook = title(stock.bookIDs.audiobook)
+        XCTAssertTrue(audiobook.waitForExistence(timeout: 8) && !other.exists, app.debugDescription)
+        try await expectFocus(audiobook)
+        try await openTitle(stock.bookIDs.audiobook)
+
+        remote.press(.menu)
+        XCTAssertTrue(page.waitForNonExistence(timeout: 8) && library.exists, app.debugDescription)
+        try await expectFocus(browseAuthors)
+        let final = try await receipt()
+        XCTAssertEqual(final.pages.filter { $0.status == 200 }.map(\.offset), [0, 60])
+        XCTAssertTrue(final.pages.allSatisfy {
+            $0.route == "/Users/" + stock.viewer + "/Items" && $0.parent == stock.library
+                && $0.types == "Book,AudioBook" && $0.authorized
+        })
+        XCTAssertFalse(final.details.contains { $0.item == stock.bookIDs.foreign })
+        XCTAssertTrue(final.globalCreditReads.isEmpty && final.mediaReads.isEmpty && final.writes.isEmpty)
+    }
+
+    @MainActor
     func testAppleTVStockJellyfinBookTitlesKeepFormatAndExactSiriFocus() async throws {
         struct Stock: Decodable {
             let library: String

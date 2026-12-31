@@ -105,6 +105,27 @@ WRONG_CONTEXT_TRANSLATIONS = {
     },
 }
 NATIVE_TRANSLATIONS = {
+    "Book Authors Unavailable": {
+        "de": "Buchautoren nicht verfügbar",
+        "es": "Autores de libros no disponibles",
+        "fr": "Auteurs de livres indisponibles",
+        "it": "Autori dei libri non disponibili",
+        "ja": "本の著者を表示できません",
+    },
+    "Loading Book Authors": {
+        "de": "Buchautoren werden geladen",
+        "es": "Cargando autores de libros",
+        "fr": "Chargement des auteurs de livres",
+        "it": "Caricamento degli autori dei libri",
+        "ja": "本の著者を読み込み中",
+    },
+    "No Authors": {
+        "de": "Keine Autoren",
+        "es": "No hay autores",
+        "fr": "Aucun auteur",
+        "it": "Nessun autore",
+        "ja": "著者はいません",
+    },
     "Verify Cancellation": {
         "de": "Stornierung prüfen",
         "es": "Verificar cancelación",

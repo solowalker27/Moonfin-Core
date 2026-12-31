@@ -844,6 +844,7 @@ struct LibraryItemsView: View {
         case alphabet
         case bookSeries
         case bookTitles
+        case bookAuthors
         case bookFavorites
         case favoriteMediaType
         case genreLibraryScope
@@ -1428,6 +1429,14 @@ struct LibraryItemsView: View {
                 #endif
         }
         #endif
+        #if os(tvOS)
+        .navigationDestination(for: JellyfinBookAuthors.Route.self) { route in
+            JellyfinBookAuthorsView(scope: route.scope, isCurrent: { localBooksScope == route.scope }, open: open)
+                .onAppear {
+                    if localBooksScope == route.scope { tvBookReturn = (route.scope, .bookAuthors) }
+                }
+        }
+        #endif
         .navigationDestination(isPresented: Binding(get: { genreCollection != nil }, set: { if !$0 { closeGenreCollection() } })) {
             if let selection = genreCollection, let genreCollectionDestination, groupsTypedGenreCollections,
                selection.scope.libraryID == library?.id, selection.scope.genre.id == genre?.id, selection.scope.type == genreScope,
@@ -1594,6 +1603,11 @@ struct LibraryItemsView: View {
             }
             .accessibilityIdentifier("catalog.library.books-favorites")
             .focused($browseFocus, equals: .bookFavorites)
+            NavigationLink(value: JellyfinBookAuthors.Route(scope: localBooksScope)) {
+                Label("Authors", systemImage: "person.2")
+            }
+            .accessibilityIdentifier("catalog.library.books-authors")
+            .focused($browseFocus, equals: .bookAuthors)
         }
         if tvFavoriteScope != nil {
             Menu {
