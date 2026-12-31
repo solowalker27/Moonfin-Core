@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**171 of 202 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**172 of 203 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 45 | 0 | 3 | 2 |
+| iPhone and shared playback | 45 | 1 | 3 | 2 |
 | iPhone and shared catalog | 51 | 1 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
-| Apple TV | 42 | 1 | 3 | 1 |
+| Apple TV | 43 | 0 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **171** | **2** | **19** | **10** |
+| **Total** | **172** | **2** | **19** | **10** |
 
-**Active work** covers Apple TV Album Radio and per-viewer iPhone Calendar layout and scope. The next Jellyfin playback or DVR workflow is being audited.
+**Active work** covers iPhone PGS sidecars for converted downloads and per-viewer Calendar layout and scope. The next Apple TV Now Playing playlist action is underway.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -56,6 +56,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **iPhone caption outlines and shadows** | Eligible app-rendered Jellyfin text on iPhone has configurable outline and shadow on primary and secondary cues, with independent Standard and HDR outline preferences. |
 | Complete | **Portable text caption emphasis** | Eligible iPhone Jellyfin Direct Play preserves authored bold, italic and underline on app-rendered SubRip and WebVTT cues. |
 | Complete | **Secondary captions on saved Originals** | The same eligible iPhone Jellyfin episode retains the exact secondary selection or Off between online playback and its saved Original. |
+| In progress | **PGS on converted iPhone downloads** | Save and play exact Jellyfin embedded PGS as sidecar for an eligible converted MP4 while retaining its original source timing. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Complete | **Next Up after automatic Credits** | Eligible iPhone Jellyfin Direct Play episodes show early Next Up after automatic Credits reaches a playable post-credits scene, when enabled. |
 | Complete | **Recap, Preview and Commercial markers** | Eligible iPhone Jellyfin Direct Play episodes offer independent Ask, Automatic and Off settings and respect the original EDL clock. |
@@ -212,7 +213,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Complete | **Apple TV album Lyrics continuity** | The native Lyrics panel keeps the exact eligible Jellyfin album open through a natural track change and displays the successor’s own lyrics. |
 | Complete | **Favorite the playing album track on Apple TV** | Siri updates and verifies favorite status for the exact authorized Jellyfin album track without interrupting playback. |
-| In progress | **Apple TV Album Radio** | Add exact authorized Jellyfin Instant Mix recommendations to an eligible album and keep native Queue focus and accepted transport order. |
+| Complete | **Apple TV Album Radio** | Eligible Apple TV Jellyfin albums append exact authorized Instant Mix recommendations, show them in Siri Queue, and start only after accepted predecessor Stop. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Complete | **Screensaver excluded genres** | Apple TV saves exact Jellyfin genre names per viewer with Siri and filters native Library Art Preview. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
@@ -334,7 +335,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 ### Music and shared playback
 
-- Native iPhone mini-player continues the same album while browsing and in the background. Eligible foreground albums append authorized Instant Mix in Repeat Off.
+- Native iPhone mini-player continues the same album while browsing and in the background. Eligible foreground albums on iPhone and Apple TV append authorized Instant Mix in Repeat Off.
 - An authorized standalone Jellyfin song keeps playing while browsing on iPhone and Apple TV.
 - iPhone and Apple TV Lyrics stay open through eligible Jellyfin album track changes and display the current song’s lyrics.
 - Expanded and inline iPhone artwork, Play/Pause, Repeat-aware Next for eligible albums and playlists, and Stop, with exact profile retirement.
