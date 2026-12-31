@@ -3,18 +3,110 @@ import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension EnvironmentValues {
+    @Entry var readerReadStateContext: BookReadStateContext? = nil
+}
+
+struct BookReadStateContext {
+    let scope: JellyfinBookReadScope
+    let status: BookReadState
+    let isCurrent: @MainActor () -> Bool
+    let didUpdate: @MainActor (MediaItem) -> Void
+}
+
+@MainActor
+@Observable
+final class BookReadState {
+    private var snapshot: (scope: JellyfinBookReadScope, played: Bool)?
+    private var revision = UUID()
+    private(set) var updating = false
+    private(set) var error: String?
+
+    func played(in scope: JellyfinBookReadScope) -> Bool? {
+        snapshot?.scope == scope ? snapshot?.played : nil
+    }
+
+    func load(_ context: BookReadStateContext) async {
+        guard context.isCurrent(), !updating else { return }
+        let request = UUID()
+        revision = request
+        let server = MediaServer(session: context.scope.session)
+        guard let item = try? await server.item(context.scope.key.itemID),
+              !Task.isCancelled, !updating, revision == request, context.isCurrent(),
+              context.scope.matches(item), let played = item.userData?.played else { return }
+        snapshot = (context.scope, played)
+    }
+
+    func toggle(_ context: BookReadStateContext) async {
+        guard !updating, context.isCurrent(), let played = played(in: context.scope) else { return }
+        updating = true
+        revision = UUID()
+        error = nil
+        defer { updating = false }
+        do {
+            let updated = try await BookProgressWriter.shared.setRead(!played, scope: context.scope, isCurrent: context.isCurrent)
+            guard !Task.isCancelled, context.isCurrent(), let confirmed = updated.userData?.played else { return }
+            snapshot = (context.scope, confirmed)
+            context.didUpdate(updated)
+        } catch where !Task.isCancelled && context.isCurrent() {
+            self.error = error.localizedDescription
+        } catch {}
+    }
+}
+
+struct BookReadStateButton: View {
+    let context: BookReadStateContext
+    let identifier: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if context.isCurrent(), let played = context.status.played(in: context.scope) {
+                Button {
+                    Task { await context.status.toggle(context) }
+                } label: {
+                    let title = played ? LocalizedStringResource("Mark Unread") : LocalizedStringResource("Mark as Read")
+                    Label(title, systemImage: played ? "circle" : "checkmark.circle")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier(identifier)
+                .disabled(context.status.updating)
+                if let error = context.status.error { Text(error).font(.footnote).foregroundStyle(.secondary) }
+            }
+        }
+        .task(id: context.scope) { await context.status.load(context) }
+    }
+}
+
 struct NativeBookReaderButton: View {
     let server: MediaServer
     let item: MediaItem
+    var readScope: JellyfinBookReadScope? = nil
+    var isCurrent: @MainActor () -> Bool = { false }
+    var didUpdateReadState: @MainActor (MediaItem) -> Void = { _ in }
+
     @State private var isPresented = false
+    @State private var readStatus = BookReadState()
+
+    private var readContext: BookReadStateContext? {
+        readScope.map { .init(scope: $0, status: readStatus, isCurrent: isCurrent, didUpdate: didUpdateReadState) }
+    }
 
     var body: some View {
         Button("Read", systemImage: "book") { isPresented = true }
             .buttonStyle(.bordered)
             .accessibilityIdentifier("bookReader.open")
-            .fullScreenCover(isPresented: $isPresented) {
+            .fullScreenCover(isPresented: $isPresented, onDismiss: refreshReadState) {
                 NativeBookReader(server: server, item: item)
+                    .environment(\.readerReadStateContext, readContext)
             }
+        if let readContext {
+            BookReadStateButton(context: readContext, identifier: "detail.book-read-state")
+        }
+    }
+
+    private func refreshReadState() {
+        guard let readContext else { return }
+        Task { await readStatus.load(readContext) }
     }
 }
 

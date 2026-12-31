@@ -1666,6 +1666,16 @@ struct MediaDetailView: View {
         }
     }
 
+    #if os(iOS)
+    private var bookReadScope: JellyfinBookReadScope? {
+        guard UIDevice.current.userInterfaceIdiom == .phone,
+              current.id == item.id, current.type == item.type, quickLookActions == nil,
+              let session = catalog.server?.session, accounts?.active == session,
+              accounts?.kidsMode.isEnabled == false, kidsModePolicy.allows(.markWatched) else { return nil }
+        return JellyfinBookReadScope(session: session, item: current)
+    }
+    #endif
+
     @ViewBuilder private var additionalActions: some View {
         if !linkedTrailers.isEmpty {
             TrailerChooserButton(choices: TrailerChoice.make(local: trailers, remote: []) + linkedTrailers,
@@ -1681,7 +1691,16 @@ struct MediaDetailView: View {
         #if os(iOS)
         if let server = catalog.server, server.session.kind != .plex {
             if kidsModePolicy.allows(.read), current.type == "Book" {
-                NativeBookReaderButton(server: server, item: current)
+                let scope = bookReadScope
+                let revision = accounts?.activeProfileRevision
+                NativeBookReaderButton(server: server, item: current, readScope: scope, isCurrent: {
+                    scope != nil && scope == bookReadScope && revision == accounts?.activeProfileRevision
+                }, didUpdateReadState: { updated in
+                    guard scope == bookReadScope, revision == accounts?.activeProfileRevision,
+                          updated.id == current.id else { return }
+                    fetched = updated
+                    catalog.applyVerifiedBookReadState(updated, session: server.session)
+                })
             } else if kidsModePolicy.allows(.systemPreview), current.type == "Photo" {
                 DocumentPreviewButton(server: server, item: current)
             } else if kidsModePolicy.allows(.download), current.type == "Series" {

@@ -62,6 +62,22 @@ enum BookProgressPolicy {
     }
 }
 
+struct JellyfinBookReadScope: Equatable {
+    let session: ServerSession
+    let key: ReaderBookmarkKey
+
+    init?(session: ServerSession, item: MediaItem) {
+        guard session.kind == .jellyfin, !session.token.isEmpty, !session.userID.isEmpty,
+              !item.id.isEmpty, item.type == "Book",
+              item.mediaType?.caseInsensitiveCompare("Audio") != .orderedSame,
+              !item.isAudiobook else { return nil }
+        self.session = session
+        key = ReaderBookmarkKey(accountID: session.accountID, itemID: item.id)
+    }
+
+    func matches(_ item: MediaItem) -> Bool { Self(session: session, item: item) == self }
+}
+
 struct BookProgressAPI: Sendable {
     let server: MediaServer
     let itemID: String
@@ -92,6 +108,20 @@ struct BookProgressAPI: Sendable {
         return try server.request(path: path, method: "POST", body: body)
     }
 
+    func readStateRequest(played: Bool) throws -> URLRequest {
+        guard server.session.kind == .jellyfin, !itemID.isEmpty,
+              !server.session.userID.isEmpty, !server.session.token.isEmpty else { throw MediaServerError.invalidURL }
+        return try server.request(for: .played(itemID, enabled: played))
+    }
+
+    func bookmarkOnlyRequest(ticks: Int64) throws -> URLRequest {
+        guard server.session.kind == .jellyfin, !itemID.isEmpty,
+              !server.session.userID.isEmpty, !server.session.token.isEmpty,
+              ticks >= 0 else { throw MediaServerError.invalidURL }
+        let body = try JSONEncoder().encode(["PlaybackPositionTicks": ticks])
+        return try server.request(path: ["UserItems", itemID, "UserData"], method: "POST", body: body)
+    }
+
     func setRead() async throws {
         let request = try server.request(for: .played(itemID, enabled: true))
         _ = try await server.send(request)
@@ -115,22 +145,70 @@ struct BookProgressAPI: Sendable {
         let api: BookProgressAPI
         let bookmark: ReaderBookmark
         let ticks: Int64
-        let finished: Bool
+        var finished: Bool
     }
 
     private let bookmarks = ReaderBookmarkStore()
     private var queued: [ReaderBookmarkKey: Report] = [:]
-    private var running: Set<ReaderBookmarkKey> = []
+    private var workers: [ReaderBookmarkKey: Task<Void, Never>] = [:]
+    private var manualChanges: Set<ReaderBookmarkKey> = []
 
     func submit(api: BookProgressAPI, key: ReaderBookmarkKey, bookmark: ReaderBookmark, ticks: Int64, finished: Bool) {
-        guard ticks != bookmark.reportedTicks || finished else { return }
-        queued[key] = Report(api: api, bookmark: bookmark, ticks: ticks, finished: finished)
-        if running.insert(key).inserted { Task { await publish(for: key) } }
+        let shouldComplete = finished && !manualChanges.contains(key)
+        guard ticks != bookmark.reportedTicks || shouldComplete else { return }
+        queued[key] = Report(api: api, bookmark: bookmark, ticks: ticks, finished: shouldComplete)
+        startPublishing(for: key)
+    }
+
+    func setRead(_ desired: Bool, scope: JellyfinBookReadScope, isCurrent: @MainActor () -> Bool) async throws -> MediaItem {
+        let key = scope.key
+        guard isCurrent(), !Task.isCancelled, manualChanges.insert(key).inserted else { throw CancellationError() }
+        queued[key]?.finished = false
+        defer {
+            manualChanges.remove(key)
+            startPublishing(for: key)
+        }
+        // Let any sent progress finish first. From this point queued writes can
+        // store a reader location, but cannot apply an older automatic completion.
+        if let worker = workers[key] { await worker.value }
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+
+        let server = MediaServer(session: scope.session)
+        let before = try await server.item(key.itemID)
+        guard isCurrent(), scope.matches(before), let priorState = before.userData?.played else {
+            throw MediaServerError.invalidResponse
+        }
+        if priorState == desired { return before }
+
+        let api = BookProgressAPI(server: server, itemID: key.itemID)
+        let request = try api.readStateRequest(played: desired)
+        _ = try await server.send(request)
+        var updated = try await server.item(key.itemID)
+        guard isCurrent(), scope.matches(updated), updated.userData?.played == desired else {
+            throw MediaServerError.invalidResponse
+        }
+
+        // Stock Jellyfin clears the cursor for either played-state method.
+        // Restore only the cursor and leave Jellyfin's read dates and flags intact.
+        if let position = before.userData?.positionTicks, position > 0,
+           updated.userData?.positionTicks == 0 {
+            _ = try await server.send(api.bookmarkOnlyRequest(ticks: position))
+            updated = try await server.item(key.itemID)
+            guard isCurrent(), scope.matches(updated), updated.userData?.played == desired,
+                  updated.userData?.positionTicks == position else { throw MediaServerError.invalidResponse }
+        }
+        return updated
+    }
+
+    private func startPublishing(for key: ReaderBookmarkKey) {
+        guard queued[key] != nil, workers[key] == nil, !manualChanges.contains(key) else { return }
+        workers[key] = Task { await publish(for: key) }
     }
 
     private func publish(for key: ReaderBookmarkKey) async {
-        defer { running.remove(key) }
-        while let report = queued.removeValue(forKey: key) {
+        defer { workers[key] = nil }
+        while !manualChanges.contains(key), let report = queued.removeValue(forKey: key) {
             guard let savedAt = report.bookmark.savedAt, matchesLatest(report.bookmark, key: key) else { continue }
             do {
                 let request = try report.api.request(ticks: report.ticks, readAt: savedAt)
@@ -139,7 +217,7 @@ struct BookProgressAPI: Sendable {
                 var acknowledged = report.bookmark
                 acknowledged.reportedTicks = report.ticks
                 bookmarks.save(acknowledged, for: key)
-                if report.finished { try await report.api.setRead() }
+                if report.finished, !manualChanges.contains(key) { try await report.api.setRead() }
             } catch {
                 // Local progress is already durable and remains authoritative
                 // when a server is unreachable or rejects its update.

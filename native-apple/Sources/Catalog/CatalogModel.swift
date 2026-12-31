@@ -886,6 +886,14 @@ final class CatalogModel {
         playback[item.id] = ProgressOverride(positionTicks: 0, played: enabled)
     }
 
+    #if os(iOS)
+    func applyVerifiedBookReadState(_ item: MediaItem, session: ServerSession) {
+        guard server?.session == session, JellyfinBookReadScope(session: session, item: item) != nil,
+              let played = item.userData?.played else { return }
+        playback[item.id] = ProgressOverride(positionTicks: item.userData?.positionTicks ?? 0, played: played)
+    }
+    #endif
+
     func updateLocalProgress(itemID: String, ticks: Int64, finished: Bool) {
         let played = finished ? true : playback[itemID]?.played
         playback[itemID] = ProgressOverride(positionTicks: finished ? 0 : max(0, ticks), played: played)

@@ -68,6 +68,34 @@ final class BookProgressTests: XCTestCase {
         XCTAssertFalse(BookProgressAPI(server: server(.plex), itemID: "book").supports(.comic))
     }
 
+    func testExactJellyfinReaderReadStateRoutesAndOwnedBookGuard() throws {
+        let owner = server(.jellyfin)
+        let book = try JSONDecoder().decode(MediaItem.self, from: Data(#"{"Id":"book","Name":"Comic","Type":"Book","MediaType":"Book"}"#.utf8))
+        let audiobook = try JSONDecoder().decode(MediaItem.self, from: Data(#"{"Id":"book","Name":"Recording","Type":"Book","MediaType":"Audio"}"#.utf8))
+        let invalid = try JSONDecoder().decode(MediaItem.self, from: Data(#"{"Id":"","Name":"Unknown","Type":"Book"}"#.utf8))
+        let reader = try XCTUnwrap(JellyfinBookReadScope(session: owner.session, item: book))
+        XCTAssertEqual(reader.key, ReaderBookmarkKey(accountID: owner.session.accountID, itemID: "book"))
+        XCTAssertNil(JellyfinBookReadScope(session: owner.session, item: audiobook))
+        XCTAssertNil(JellyfinBookReadScope(session: owner.session, item: invalid))
+        XCTAssertNil(JellyfinBookReadScope(session: server(.emby).session, item: book))
+        XCTAssertNil(JellyfinBookReadScope(session: server(.plex).session, item: book))
+
+        let api = BookProgressAPI(server: owner, itemID: "book")
+        for (played, method) in [(true, "POST"), (false, "DELETE")] {
+            let request = try api.readStateRequest(played: played)
+            XCTAssertEqual(request.url?.path, "/reverse-proxy/UserPlayedItems/book")
+            XCTAssertEqual(request.httpMethod, method)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("Token=\"fixture-token\"") == true)
+        }
+        let position = try api.bookmarkOnlyRequest(ticks: 20_000)
+        XCTAssertEqual(position.url?.path, "/reverse-proxy/UserItems/book/UserData")
+        XCTAssertEqual(position.httpMethod, "POST")
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(position.httpBody)) as? [String: Int])
+        XCTAssertEqual(payload, ["PlaybackPositionTicks": 20_000])
+        XCTAssertThrowsError(try BookProgressAPI(server: server(.emby), itemID: "book").readStateRequest(played: true))
+        XCTAssertThrowsError(try BookProgressAPI(server: owner, itemID: "").readStateRequest(played: false))
+    }
+
     private func server(_ kind: ServerKind) -> MediaServer {
         MediaServer(session: ServerSession(baseURL: URL(string: "https://example.invalid/reverse-proxy")!,
             serverName: "Fixture", kind: kind, userID: "profile", userName: "Reader", token: "fixture-token",

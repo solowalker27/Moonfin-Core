@@ -13,6 +13,7 @@ struct ReaderContentsSheet<Locations: View>: View {
     @ViewBuilder let locations: () -> Locations
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.readerReadStateContext) private var readState
     @State private var tab: Tab = .locations
 
     private enum Tab { case locations, bookmarks, highlights }
@@ -20,6 +21,10 @@ struct ReaderContentsSheet<Locations: View>: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                if let readState {
+                    BookReadStateButton(context: readState, identifier: "bookReader.read-state")
+                        .padding(.vertical, 4)
+                }
                 Picker("Contents", selection: $tab) {
                     Text(locationLabel).tag(Tab.locations)
                     Text("Bookmarks").tag(Tab.bookmarks)

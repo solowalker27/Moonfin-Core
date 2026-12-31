@@ -3,6 +3,127 @@ import XCTest
 #if os(iOS)
 final class CompressedComicReaderUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinReaderMarksReadAndUnreadWithoutLosingItsPlaceOrBookmark() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_JELLYFIN_READER_READ_"
+        guard let address = env[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let username = env[prefix + "USER"], let password = env[prefix + "PASSWORD"],
+              let key = env[prefix + "KEY"], let stockData = env[prefix + "STOCK"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the disposable stock Jellyfin Reader read-state fixture.")
+        }
+        struct Stock: Decodable { let library, comic, denied: String }
+        struct Trace: Decodable {
+            let states: [String]
+            let held: Bool
+            let transport, unexpected: [String]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: stockData)
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        let finished = app.buttons["detail.book-read-state"]
+        let hubState = app.buttons["bookReader.read-state"]
+        let position = app.descendants(matching: .any)["bookReader.position"].firstMatch
+        let contents = app.navigationBars["Contents"]
+        func expect(_ button: XCUIElement, _ label: String) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                button.exists && button.label.contains(label)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription)
+        }
+        func readTrace(_ action: String = "state", until condition: (Trace) -> Bool = { _ in true }) async throws -> Trace {
+            var request = URLRequest(url: origin.appending(path: "fixture/\(action)"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if action == "release" { request.httpMethod = "POST" }
+            for _ in 0..<36 {
+                let (bytes, response) = try await URLSession.shared.data(for: request)
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+                let trace = try JSONDecoder().decode(Trace.self, from: bytes)
+                if condition(trace) { return trace }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            throw NSError(domain: "Jellyfin Reader fixture", code: 1)
+        }
+        func showReaderControls() {
+            if !app.buttons["bookReader.contents"].isHittable {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48)).tap()
+            }
+        }
+        func showHub() {
+            showReaderControls()
+            tap(app.buttons["bookReader.contents"].firstMatch, in: app)
+            XCTAssertTrue(contents.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let passwordSheet = app.sheets["Save Password?"].firstMatch
+        let notNow = passwordSheet.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 3) {
+            notNow.tap()
+            if !passwordSheet.waitForNonExistence(timeout: 2), notNow.isHittable {
+                notNow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+
+        tap(app.tabBars.buttons["Libraries"].firstMatch, in: app)
+        tap(app.descendants(matching: .any)["catalog.library.\(stock.library)"].firstMatch, in: app)
+        tap(app.buttons["catalog.library.books-titles"], in: app)
+        let comic = app.buttons["books.titles.item.\(stock.comic)"]
+        XCTAssertTrue(comic.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["books.titles.item.\(stock.denied)"].exists)
+        tap(comic, in: app)
+        expect(finished, "Mark as Read")
+        let untouched = try await readTrace()
+        XCTAssertTrue(untouched.states.isEmpty)
+        tap(finished, in: app)
+        expect(finished, "Mark Unread")
+        let marked = try await readTrace()
+        XCTAssertEqual(marked.states, ["POST"])
+
+        tap(app.buttons["bookReader.open"], in: app)
+        XCTAssertTrue(app.images["Page 3"].waitForExistence(timeout: 10), app.debugDescription)
+        showReaderControls()
+        XCTAssertTrue(position.label.contains("Page 3 of 4"), app.debugDescription)
+        tap(app.buttons["bookReader.bookmark"].firstMatch, in: app)
+        showReaderControls()
+        tap(app.buttons["bookReader.next"].firstMatch, in: app)
+        XCTAssertTrue(app.images["Page 4"].waitForExistence(timeout: 8), app.debugDescription)
+        let before = try await readTrace(until: { $0.held })
+        XCTAssertEqual(before.states, ["POST"])
+
+        showHub()
+        expect(hubState, "Mark Unread")
+        tap(hubState, in: app)
+        let waiting = try await readTrace()
+        XCTAssertEqual(waiting.states, ["POST"])
+        _ = try await readTrace("release")
+        expect(hubState, "Mark as Read")
+        let unread = try await readTrace()
+        XCTAssertEqual(unread.states, ["POST", "DELETE"])
+        tap(app.buttons["Bookmarks"].firstMatch, in: app)
+        XCTAssertTrue(app.buttons["bookReader.savedPlace.2"].waitForExistence(timeout: 8), app.debugDescription)
+        tap(contents.buttons["Done"].firstMatch, in: app)
+        XCTAssertTrue(app.images["Page 4"].exists, app.debugDescription)
+        showReaderControls()
+        tap(app.buttons["bookReader.done"].firstMatch, in: app)
+        expect(finished, "Mark as Read")
+        let final = try await readTrace()
+        XCTAssertEqual(final.states, ["POST", "DELETE"])
+        XCTAssertTrue(final.transport.isEmpty && final.unexpected.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinBooksTitlesFormatsKeepTheExactSelectedTitle() throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_JELLYFIN_BOOK_TITLES_"
