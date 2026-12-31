@@ -3,6 +3,9 @@ import SwiftUI
 enum NativeMediaBarActivation {
     enum Source {
         case featured, activity, libraryMovie, searchTVTitle
+        #if os(iOS)
+        case ownedJellyfinActivityEpisode
+        #endif
         #if os(tvOS)
         case topShelf, homeCard
         #endif
@@ -41,6 +44,10 @@ enum NativeMediaBarActivation {
         switch source {
         case .featured: return isFeaturedType
         case .activity: return !policy.enabled && !item.isTrailer && (isFeaturedType || item.type == "Episode")
+        #if os(iOS)
+        case .ownedJellyfinActivityEpisode:
+            return !policy.enabled && !item.isTrailer && EpisodeQueuePlanner.isEligible(item)
+        #endif
         case .libraryMovie: return !policy.enabled && !item.isTrailer && item.type == "Movie"
         case .searchTVTitle:
             return !policy.enabled && !item.isTrailer && (item.type == "Series" || EpisodeQueuePlanner.isEligible(item))
@@ -74,6 +81,11 @@ enum NativeMediaBarActivation {
         nonisolated static func == (lhs: Intent, rhs: Intent) -> Bool { lhs.identity == rhs.identity }
 
         nonisolated func hash(into hasher: inout Hasher) { hasher.combine(identity) }
+
+        #if os(iOS)
+        var prefersSavedActivityOriginal: Bool { source == .ownedJellyfinActivityEpisode }
+        var authorizesSavedActivityOriginal: Bool { prefersSavedActivityOriginal && authorizes() }
+        #endif
 
         #if os(tvOS)
         var restoresHomeDetailsFocus: Bool { source == .activity || source == .homeCard }

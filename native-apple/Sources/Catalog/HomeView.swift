@@ -3083,6 +3083,18 @@ struct HomeView: View {
         guard allowsActivityAction else { return }
         let resolved = catalog.resolved(item)
         if let catalogPlayFromHome, let playable = NativeMediaBarActivation.activityPlayableItem(resolved, policy: kidsModePolicy) {
+            #if os(iOS)
+            if UIDevice.current.userInterfaceIdiom == .phone, federatedActivitySources.isEmpty,
+               let owner = catalog.server?.session, owner.kind == .jellyfin, owner == accounts.active, !owner.token.isEmpty,
+               EpisodeQueuePlanner.isEligible(playable) {
+                let revision = accounts.activeProfileRevision
+                catalogPlayFromHome(.init(item: playable, accountID: owner.accountID, source: .ownedJellyfinActivityEpisode) {
+                    accounts.active == owner && catalog.server?.session == owner && accounts.activeProfileRevision == revision
+                        && !accounts.kidsMode.isEnabled
+                })
+                return
+            }
+            #endif
             catalogPlayFromHome(.init(item: playable, accountID: accountID, source: .activity))
         } else {
             open(resolved)

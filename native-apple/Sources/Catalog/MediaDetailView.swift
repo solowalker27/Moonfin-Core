@@ -2031,13 +2031,32 @@ struct MediaDetailView: View {
         #endif
     }
 
+    #if os(iOS)
+    private var downloadedOriginalPlayback: (item: MediaItem, resumeTicks: Int64)? {
+        guard let originalResumeTicks, current.type == "Movie" || (current.type == "Episode" && fetched?.id == current.id) else {
+            return nil
+        }
+        let original = itemForPlayback
+        guard let resumeTicks = originalResumeTicks(original) else { return nil }
+        return (original, resumeTicks)
+    }
+
+    private func playVisibleDownloadedOriginal(authorizes: @escaping () -> Bool = { true }) -> Bool {
+        guard authorizes(), let original = downloadedOriginalPlayback?.item,
+              let visit = visibleOriginalVisit, let playDownloadedOriginal else { return false }
+        let selected = mediaSourceID
+        playDownloadedOriginal(original) {
+            authorizes() && visibleOriginalVisit == visit && current.id == original.id && mediaSourceID == selected
+        }
+        return true
+    }
+    #endif
+
     @ViewBuilder private var mediaPlaybackAction: some View {
         if current.isPlayable {
             #if os(iOS)
-            let original = originalResumeTicks != nil && (current.type == "Movie"
-                || (current.type == "Episode" && fetched?.id == current.id)) ? itemForPlayback : nil
-            let localResume = original.flatMap { originalResumeTicks?($0) }
-            let resumes = localResume.map { $0 > 0 } ?? (current.progress > 0)
+            let original = downloadedOriginalPlayback
+            let resumes = original.map { $0.resumeTicks > 0 } ?? (current.progress > 0)
             #else
             let resumes = current.progress > 0
             #endif
@@ -2048,13 +2067,7 @@ struct MediaDetailView: View {
             #endif
             Button {
                 #if os(iOS)
-                if localResume != nil, let original, let visit = visibleOriginalVisit, let playDownloadedOriginal {
-                    let selected = mediaSourceID
-                    playDownloadedOriginal(original) {
-                        visibleOriginalVisit == visit && current.id == original.id && mediaSourceID == selected
-                    }
-                    return
-                }
+                if playVisibleDownloadedOriginal() { return }
                 #endif
                 startPrimaryPlayback()
             } label: {
@@ -2069,7 +2082,7 @@ struct MediaDetailView: View {
             .accessibilityIdentifier("detail.play")
             #if os(iOS)
             .contextMenu {
-                if localResume != nil, let original, let playFromServer, !kidsModePolicy.enabled {
+                if let original = original?.item, let playFromServer, !kidsModePolicy.enabled {
                     let title = original.type == "Episode" ? LocalizedStringKey("Play Queue from Server") : LocalizedStringKey("Play from Server")
                     Button(title, systemImage: "cloud") { playFromServer(original) }
                         .accessibilityIdentifier("detail.playFromServer")
@@ -3942,8 +3955,19 @@ struct MediaDetailView: View {
             }
             #endif
             let accountID = catalog.server?.session.accountID ?? "demo"
-            if homePlaybackIntent?.take(authorized: loaded, accountID: accountID, policy: kidsModePolicy) == true {
+            if let intent = homePlaybackIntent, intent.take(authorized: loaded, accountID: accountID, policy: kidsModePolicy) {
+                #if os(iOS)
+                if intent.prefersSavedActivityOriginal {
+                    if intent.authorizesSavedActivityOriginal,
+                       !playVisibleDownloadedOriginal(authorizes: { intent.authorizesSavedActivityOriginal }) {
+                        startPrimaryPlayback()
+                    }
+                } else {
+                    startPrimaryPlayback()
+                }
+                #else
                 startPrimaryPlayback()
+                #endif
             }
         } catch where Task.isCancelled || error is CancellationError {
             return
