@@ -70,11 +70,19 @@ struct SeerrRequestForm: View {
     let quality: SeerrRequestQuality
     let initialPolicy: SeerrRequestPolicy
     var scopedAuthority: ScopedAuthority? = nil
+    var verifiedSubmission: VerifiedSubmission? = nil
     let submitted: (SeerrRequestSelection) -> Void
 
     struct ScopedAuthority {
         let isCurrent: @MainActor () -> Bool
         let prepare: @MainActor () async throws -> Void
+    }
+
+    struct VerifiedSubmission {
+        let isCurrent: @MainActor () -> Bool
+        let hasPending: @MainActor () -> Bool
+        let send: @MainActor (SeerrRequestSelection) async throws -> SeerrRequestSelection
+        let verify: @MainActor () async throws -> SeerrRequestSelection
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -83,6 +91,7 @@ struct SeerrRequestForm: View {
     @State private var allSeasons = true
     @State private var selected: Set<Int> = []
     @State private var sending = false
+    @State private var needsVerifiedReadback = false
     @State private var error: String?
 
     private var policy: SeerrRequestPolicy {
@@ -91,7 +100,8 @@ struct SeerrRequestForm: View {
         return policy
     }
 
-    private var isCurrent: Bool { scopedAuthority?.isCurrent() ?? true }
+    private var isCurrent: Bool { scopedAuthority?.isCurrent() ?? verifiedSubmission?.isCurrent() ?? true }
+    private var hasPending: Bool { needsVerifiedReadback || verifiedSubmission?.hasPending() == true }
 
     private var validated: Result<SeerrRequestSelection, Error> {
         Result { try policy.selection(quality, seasonNumbers: allSeasons ? nil : selected) }
@@ -115,6 +125,7 @@ struct SeerrRequestForm: View {
                             }
                         }
                     }
+                    .disabled(hasPending)
                 }
                 if checkingQuota {
                     ProgressView("Checking Quota")
@@ -139,11 +150,19 @@ struct SeerrRequestForm: View {
                         .disabled(sending)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Send Request") {
-                        Task { await submit() }
+                    if hasPending, let verifiedSubmission {
+                        Button("Verify Request") {
+                            Task { await verify(verifiedSubmission) }
+                        }
+                        .disabled(!isCurrent || sending)
+                        .accessibilityIdentifier("seerr.request.verify")
+                    } else {
+                        Button("Send Request") {
+                            Task { await submit() }
+                        }
+                        .disabled(!isCurrent || checkingQuota || sending || (try? validated.get()) == nil)
+                        .accessibilityIdentifier("seerr.request.send")
                     }
-                    .disabled(!isCurrent || checkingQuota || sending || (try? validated.get()) == nil)
-                    .accessibilityIdentifier("seerr.request.send")
                 }
             }
             .task { await loadQuota() }
@@ -162,7 +181,10 @@ struct SeerrRequestForm: View {
     }
 
     private func loadQuota() async {
-        guard isCurrent else { return }
+        guard isCurrent, !hasPending else {
+            checkingQuota = false
+            return
+        }
         if let user = initialPolicy.user {
             let result = try? await client.send(.quota(userID: user.id), as: SeerrRequestQuota.self)
             if !Task.isCancelled, isCurrent { quota = result }
@@ -181,14 +203,161 @@ struct SeerrRequestForm: View {
                 try Task.checkCancellation()
                 guard isCurrent else { return }
             }
-            try await client.submitRequest(kind: kind, id: initialPolicy.title.tmdbID, quality: quality, selection: selection)
+            let completed: SeerrRequestSelection
+            if let verifiedSubmission {
+                completed = try await verifiedSubmission.send(selection)
+            } else {
+                try await client.submitRequest(kind: kind, id: initialPolicy.title.tmdbID, quality: quality, selection: selection)
+                completed = selection
+            }
+            try Task.checkCancellation()
+            guard isCurrent else { return }
+            submitted(completed)
+            dismiss()
+        } catch where !Task.isCancelled {
+            self.error = error.localizedDescription
+            needsVerifiedReadback = verifiedSubmission?.hasPending() == true
+            if error as? SeerrRequestCreationError == .quotaExceeded { await loadQuota() }
+        } catch {}
+    }
+
+    private func verify(_ submission: VerifiedSubmission) async {
+        guard isCurrent, !sending, submission.hasPending() else { return }
+        sending = true
+        error = nil
+        defer { sending = false }
+        do {
+            let selection = try await submission.verify()
             try Task.checkCancellation()
             guard isCurrent else { return }
             submitted(selection)
             dismiss()
         } catch where !Task.isCancelled {
             self.error = error.localizedDescription
-            if error as? SeerrRequestCreationError == .quotaExceeded { await loadQuota() }
         } catch {}
     }
 }
+
+#if os(iOS)
+struct JellyfinLocalSeriesRequestControl: View {
+    let access: JellyfinLocalSeriesRequestAccess
+
+    @AppStorage(JellyfinPendingSeriesRequest.storageKey) private var pendingData = Data()
+    @State private var snapshot: JellyfinLocalSeriesRequestAccess.Snapshot?
+    @State private var sheet: Sheet?
+    @State private var sentOwner: JellyfinPendingSeriesRequest.Owner?
+
+    private struct Scope: Equatable {
+        let viewer: JellyfinDetailSections.Viewer
+        let seriesID: String
+        let authorizationID: UUID?
+    }
+
+    private struct Sheet: Identifiable {
+        let id = UUID()
+        let snapshot: JellyfinLocalSeriesRequestAccess.Snapshot
+        let quality: SeerrRequestQuality
+    }
+
+    private var scope: Scope {
+        .init(viewer: access.viewer, seriesID: access.item.id, authorizationID: access.authorizationID)
+    }
+
+    private var pendingRequests: [JellyfinPendingSeriesRequest] {
+        (try? JSONDecoder().decode([JellyfinPendingSeriesRequest].self, from: pendingData)) ?? []
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if access.allowsRequests, let snapshot {
+                if let pending = pending(for: snapshot.owner) {
+                    Button("Verify Request", systemImage: "arrow.clockwise") {
+                        sheet = .init(snapshot: snapshot, quality: pending.quality)
+                    }
+                    .accessibilityIdentifier("detail.jellyfin.series-request.verify")
+                } else {
+                    ForEach(SeerrRequestQuality.allCases.filter(snapshot.policy.canRequest)) { quality in
+                        Button {
+                            sheet = .init(snapshot: snapshot, quality: quality)
+                        } label: {
+                            if quality == .hd {
+                                Label("Request More", systemImage: "plus.circle")
+                            } else {
+                                Label("Request More in 4K", systemImage: "plus.circle")
+                            }
+                        }
+                        .accessibilityIdentifier("detail.jellyfin.series-request.\(quality.rawValue)")
+                    }
+                }
+                if sentOwner == snapshot.owner {
+                    Label("Request Sent", systemImage: "checkmark.circle")
+                        .accessibilityIdentifier("detail.jellyfin.series-request.sent")
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .task(id: scope) {
+            let opening = scope
+            snapshot = nil
+            let value = try? await access.load()
+            if access.allowsRequests, scope == opening { snapshot = value }
+        }
+        .sheet(item: $sheet) { selection in
+            let client = SeerrClient(server: MediaServer(session: access.viewer.session))
+            SeerrRequestForm(client: client, kind: .tv, quality: selection.quality,
+                             initialPolicy: selection.snapshot.policy, verifiedSubmission: verifiedSubmission(for: selection)) { _ in }
+        }
+    }
+
+    private func verifiedSubmission(for selection: Sheet) -> SeerrRequestForm.VerifiedSubmission {
+        let owner = selection.snapshot.owner
+        return .init(isCurrent: { access.allowsRequests }, hasPending: { pending(for: owner) != nil }, send: { choice in
+            guard access.allowsRequests, pending(for: owner) == nil else {
+                throw JellyfinLocalSeriesRequestAccess.ReceiptUnconfirmed()
+            }
+            let prepared = try await access.prepare(choice, quality: selection.quality, basedOn: selection.snapshot)
+            guard access.allowsRequests, pending(for: owner) == nil else { throw CancellationError() }
+            save(prepared, for: owner)
+            do {
+                try await access.submit(prepared)
+            } catch let refusal as SeerrRequestCreationError where refusal != .seasonUnavailable {
+                if access.allowsRequests { save(nil, for: owner) }
+                throw refusal
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Seerr may already have accepted the request. Read back without submitting again.
+            }
+            return try await verify(prepared)
+        }, verify: {
+            guard let saved = pending(for: owner) else { throw JellyfinLocalSeriesRequestAccess.ReceiptUnconfirmed() }
+            return try await verify(saved)
+        })
+    }
+
+    private func verify(_ pending: JellyfinPendingSeriesRequest) async throws -> SeerrRequestSelection {
+        do {
+            let accepted = try await access.verify(pending)
+            guard access.allowsRequests, self.pending(for: pending.owner) == pending else { throw CancellationError() }
+            save(nil, for: pending.owner)
+            snapshot = accepted
+            sentOwner = accepted.owner
+            return .seasons(pending.seasons)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw JellyfinLocalSeriesRequestAccess.ReceiptUnconfirmed()
+        }
+    }
+
+    private func pending(for owner: JellyfinPendingSeriesRequest.Owner) -> JellyfinPendingSeriesRequest? {
+        pendingRequests.first { $0.owner == owner }
+    }
+
+    private func save(_ request: JellyfinPendingSeriesRequest?, for owner: JellyfinPendingSeriesRequest.Owner) {
+        var values = pendingRequests.filter { $0.owner != owner }
+        if let request { values.append(request) }
+        if let data = try? JSONEncoder().encode(values) { pendingData = data }
+    }
+}
+#endif

@@ -495,6 +495,15 @@ struct MediaDetailView: View {
         }
     }
 
+    @ViewBuilder private var localSeriesRequestAction: some View {
+        if let lookup = localIssueLookup, lookup.itemType == "Series", let proof = verifiedDetailTitle {
+            JellyfinLocalSeriesRequestControl(access: .init(viewer: lookup.viewer, item: proof.item,
+                                                            authorizationID: lookup.seerrRevision) {
+                localIssueLookup == lookup
+            })
+        }
+    }
+
     @ViewBuilder private var localIssueAction: some View {
         if let lookup = localIssueLookup, let loadedLocalIssue, loadedLocalIssue.lookup == lookup,
            let source = loadedLocalIssue.source, source.access.isCurrent({ localIssueLookup == lookup }) {
@@ -1524,6 +1533,7 @@ struct MediaDetailView: View {
                     #if os(iOS)
                     localIssueAction
                     localSeerrWatchlistAction
+                    localSeriesRequestAction
                     #endif
                 }
                 .padding(.horizontal, CatalogLayout.inset)
@@ -1724,6 +1734,7 @@ struct MediaDetailView: View {
         #if os(iOS)
         localIssueAction
         localSeerrWatchlistAction
+        localSeriesRequestAction
         if let scope = phonePreplayTrackScope, let details = premiereSourceDetails {
             JellyfinPhonePreplayTrackPicker(kind: .audio, sourceID: scope.sourceID, tracks: details.audio,
                                            isCurrent: { phonePreplayTrackScope == scope },

@@ -30,6 +30,8 @@ UI = ("MoonfinNativeUITests/JellyfinDetailSectionsUITests/"
       "testStockJellyfinLocalIssueUsesExactMovieAndEpisodeAuthorityWithOneOwnedReceipt")
 WATCHLIST_UI = ("MoonfinNativeUITests/JellyfinDetailSectionsUITests/"
                 "testStockJellyfinLocalWatchlistChangesOnlyExactTitlesAndVerifiesAnUncertainWrite")
+SERIES_REQUEST_UI = ("MoonfinNativeUITests/JellyfinDetailSectionsUITests/"
+                     "testStockJellyfinLocalSeriesRequestsOnlyTheChosenUncoveredSeasonAndVerifiesOnce")
 
 
 def media(root):
@@ -238,8 +240,73 @@ class WatchlistRelay(Relay):
         return super().companion(path)
 
 
+class SeriesRequestRelay(Relay):
+    def exchange(self):
+        route = urlsplit(self.path)
+        if route.path in (CONTROL + "exhaust-series-quota", CONTROL + "restore-series-quota"):
+            if self.command != "POST" or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+                return self.reply(404)
+            with self.server.lock:
+                self.server.remaining_quota = 0 if route.path.endswith("exhaust-series-quota") else 1
+                return self.reply(200, json.dumps(self.server.receipt).encode())
+        return super().exchange()
+
+    do_GET = exchange
+    do_POST = exchange
+    do_DELETE = exchange
+
+    def companion(self, path):
+        fixture = self.server
+        with fixture.lock:
+            if self.command == "POST" and path == "/request":
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+                expected = {"mediaId": SERIES_TMDB, "mediaType": "tv", "is4k": False, "seasons": [3]}
+                if body != expected or fixture.remaining_quota != 1 or fixture.receipt["seriesWrites"]:
+                    fixture.receipt["writes"].append("Unexpected Seerr Series request")
+                    return self.reply(409)
+                fixture.receipt["seriesWrites"].append(body)
+                fixture.remaining_quota = 0
+                fixture.fail_series_readback = True
+                return self.reply(503)
+            if self.command == "GET" and path == "/auth/me":
+                return self.reply(200, json.dumps({"id": SEERR_USER, "permissions": 1056}).encode())
+            if self.command == "GET" and path == "/settings/public":
+                return self.reply(200, b'{"series4kEnabled": true, "movie4kEnabled": false}')
+            if self.command == "GET" and path == f"/user/{SEERR_USER}/quota":
+                remaining = fixture.remaining_quota
+                fixture.receipt["quotaReads"].append(remaining)
+                return self.reply(200, json.dumps({"tv": {"limit": 5, "remaining": remaining,
+                                                         "restricted": remaining == 0}}).encode())
+            if self.command == "GET" and path == f"/tv/{SERIES_TMDB}":
+                if fixture.fail_series_readback:
+                    fixture.fail_series_readback = False
+                    fixture.receipt["refusedSeriesReadbacks"] += 1
+                    return self.reply(503)
+                requests = [{"id": 75, "status": 1, "is4k": False, "requestedBy": {"id": 99},
+                             "seasons": [{"seasonNumber": 2}]}]
+                if fixture.receipt["seriesWrites"]:
+                    requests.append({"id": 91, "status": 1, "is4k": False, "requestedBy": {"id": SEERR_USER},
+                                     "seasons": [{"seasonNumber": 3}]})
+                value = {"id": SERIES_TMDB, "name": DETAIL["SERIES"], "mediaType": "tv",
+                         "status": "Returning Series", "onUserWatchlist": False,
+                         "seasons": [{"seasonNumber": number, "name": f"Season {number}"} for number in range(1, 5)],
+                         "mediaInfo": {"id": MEDIA_ID, "status": 4, "status4k": 4,
+                                       "jellyfinMediaId": fixture.stock["series"], "requests": requests,
+                                       "seasons": [{"seasonNumber": 1, "status": 5, "status4k": 5},
+                                                   {"seasonNumber": 2, "status": 2, "status4k": 1},
+                                                   {"seasonNumber": 3, "status": 1, "status4k": 1},
+                                                   {"seasonNumber": 4, "status": 1, "status4k": 1}]}}
+                return self.reply(200, json.dumps(value).encode())
+            if self.command == "GET" and path == "/request/91" and fixture.receipt["seriesWrites"]:
+                fixture.receipt["seriesReadbacks"].append(91)
+                value = {"id": 91, "type": "tv", "status": 1, "is4k": False, "media": {"tmdbId": SERIES_TMDB},
+                         "requestedBy": {"id": SEERR_USER}, "seasons": [{"seasonNumber": 3}]}
+                return self.reply(200, json.dumps(value).encode())
+        return super().companion(path)
+
+
 def signed_run(args, origin, stock, password):
-    handler = WatchlistRelay if args.watchlist else Relay
+    handler = SeriesRequestRelay if args.series_request else WatchlistRelay if args.watchlist else Relay
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
         relay.upstream = urlsplit(origin)
         relay.viewer_id = stock["viewer"]
@@ -248,20 +315,27 @@ def signed_run(args, origin, stock, password):
         relay.released = Event()
         relay.tokens = set()
         relay.fixture_key = secrets.token_urlsafe(24)
-        relay.can_report = not args.watchlist
+        relay.can_report = not (args.watchlist or args.series_request)
         relay.receipt = dict(reads=[], reports=[], wrongViewer=0, transport=[], writes=[])
         if args.watchlist:
             relay.membership = set()
             relay.fail_readback = None
             relay.receipt.update(watchlistMutations=[], watchlistMembership=[], refusedReadbacks=0)
+        if args.series_request:
+            relay.remaining_quota = 1
+            relay.fail_series_readback = False
+            relay.receipt.update(seriesWrites=[], quotaReads=[], seriesReadbacks=[], refusedSeriesReadbacks=0)
         worker = Thread(target=relay.serve_forever, daemon=True)
         worker.start()
         data = dict(URL=f"http://127.0.0.1:{relay.server_port}", USER=VIEWER, PASSWORD=password,
                     KEY=relay.fixture_key, STOCK=json.dumps(stock))
-        profile = "WATCHLIST" if args.watchlist else "ISSUE"
+        profile = "SERIES_REQUEST" if args.series_request else "WATCHLIST" if args.watchlist else "ISSUE"
         env = dict(os.environ, **{f"TEST_RUNNER_MOONFIN_JELLYFIN_LOCAL_{profile}_{key}": value
                                 for key, value in data.items()})
-        selectors = [WATCHLIST_UI] if args.watchlist else ([UI] if args.ui_only else [UNIT, UI])
+        if args.series_request:
+            selectors = [SERIES_REQUEST_UI]
+        else:
+            selectors = [WATCHLIST_UI] if args.watchlist else ([UI] if args.ui_only else [UNIT, UI])
         try:
             subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
                             "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
@@ -273,7 +347,13 @@ def signed_run(args, origin, stock, password):
             result = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "summary",
                                                          "--path", str(args.result_bundle)]))
             assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(selectors), 0, 0)
-            if args.watchlist:
+            if args.series_request:
+                assert relay.receipt["seriesWrites"] == [
+                    {"mediaId": SERIES_TMDB, "mediaType": "tv", "is4k": False, "seasons": [3]},
+                ]
+                assert relay.receipt["seriesReadbacks"] == [91]
+                assert relay.receipt["refusedSeriesReadbacks"] == 1 and not relay.receipt["reports"]
+            elif args.watchlist:
                 assert relay.receipt["watchlistMutations"] == [
                     f"POST movie/{MOVIE_TMDB}", f"DELETE movie/{MOVIE_TMDB}", f"POST tv/{SERIES_TMDB}",
                 ]
@@ -296,7 +376,9 @@ def main():
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--ui-only", action="store_true")
-    parser.add_argument("--watchlist", action="store_true", help="Run the local Details Watchlist workflow.")
+    scenarios = parser.add_mutually_exclusive_group()
+    scenarios.add_argument("--watchlist", action="store_true", help="Run the local Details Watchlist workflow.")
+    scenarios.add_argument("--series-request", action="store_true", help="Run the local Details Series request workflow.")
     args = parser.parse_args()
     if args.device and (args.derived_data is None or args.result_bundle is None or args.result_bundle.exists()):
         parser.error("Supply derived data and a fresh result bundle for the signed iPhone workflow.")

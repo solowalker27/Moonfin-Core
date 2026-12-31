@@ -298,6 +298,147 @@ final class JellyfinDetailSectionsUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinLocalSeriesRequestsOnlyTheChosenUncoveredSeasonAndVerifiesOnce() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_JELLYFIN_LOCAL_SERIES_REQUEST_"
+        guard let address = env[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let username = env[prefix + "USER"], let password = env[prefix + "PASSWORD"],
+              let key = env[prefix + "KEY"], let stockData = env[prefix + "STOCK"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the stock Jellyfin and explicit Seerr Series Request fixture.")
+        }
+        struct Stock: Decodable {
+            struct MediaIDs: Decodable { let series: Int }
+            let shows, series: String
+            let tmdb: MediaIDs
+        }
+        struct Trace: Decodable {
+            struct Request: Decodable, Equatable {
+                let mediaId: Int; let mediaType: String; let is4k: Bool; let seasons: [Int]
+            }
+            let seriesWrites: [Request]
+            let quotaReads: [Int]
+            let seriesReadbacks: [Int]
+            let refusedSeriesReadbacks, wrongViewer: Int
+            let transport, writes: [String]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: stockData)
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ element: XCUIElement) {
+            for _ in 0..<7 where !element.isHittable { app.swipeUp() }
+            for _ in 0..<7 where !element.isHittable { app.swipeDown() }
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+            element.tap()
+        }
+        func trace(_ action: String = "state") async throws -> Trace {
+            var request = URLRequest(url: origin.appending(path: "fixture/local-issue/" + action))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if action != "state" { request.httpMethod = "POST" }
+            let (bytes, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Trace.self, from: bytes)
+        }
+        let hd = app.buttons["detail.jellyfin.series-request.hd"].firstMatch
+        let ultra = app.buttons["detail.jellyfin.series-request.4k"].firstMatch
+        let all = app.switches["seerr.request.all"].firstMatch
+        let send = app.buttons["seerr.request.send"].firstMatch
+        let verify = app.buttons["seerr.request.verify"].firstMatch
+        let sent = app.descendants(matching: .any)["detail.jellyfin.series-request.sent"].firstMatch
+        let form = app.navigationBars["Request HD"].firstMatch
+        let quota = app.staticTexts["This request exceeds the remaining quota."].firstMatch
+        func season(_ i: Int) -> XCUIElement { app.switches["seerr.request.season.\(i)"].firstMatch }
+        func change(_ toggle: XCUIElement, value: String) {
+            if toggle.value as? String != value { tap(toggle) }
+            if toggle.value as? String != value {
+                toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+            }
+            XCTAssertEqual(toggle.value as? String, value, app.debugDescription)
+        }
+        func openSelectedStandardSeason() {
+            tap(hd)
+            XCTAssertTrue(form.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(quota.waitForExistence(timeout: 8))
+            XCTAssertFalse(send.isEnabled)
+            change(all, value: "0")
+            XCTAssertFalse(season(1).exists)
+            XCTAssertFalse(season(2).exists)
+            XCTAssertTrue(season(3).exists && season(4).exists)
+            change(season(3), value: "1")
+            XCTAssertTrue(send.isEnabled)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        let notNow = app.sheets["Save Password?"].firstMatch.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 3) { tap(notNow) }
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        let collapsed = app.tabBars.buttons.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+        if !libraries.isHittable, collapsed.isHittable { collapsed.tap() }
+        tap(libraries)
+        tap(app.descendants(matching: .any)["catalog.library.\(stock.shows)"].firstMatch)
+        XCTAssertTrue(app.navigationBars["Harbor Shows"].waitForExistence(timeout: 8))
+        tap(app.buttons["catalog.item.\(stock.series)"].firstMatch)
+        XCTAssertTrue(hd.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(ultra.exists, "4K eligibility is independent.")
+        tap(ultra)
+        let ultraForm = app.navigationBars["Request 4K"].firstMatch
+        XCTAssertTrue(ultraForm.waitForExistence(timeout: 8))
+        change(all, value: "0")
+        XCTAssertFalse(season(1).exists)
+        XCTAssertTrue(season(2).exists && season(3).exists && season(4).exists)
+        tap(ultraForm.buttons["Cancel"].firstMatch)
+        XCTAssertTrue(ultraForm.waitForNonExistence(timeout: 6))
+        let cancelled = try await trace()
+        XCTAssertTrue(cancelled.seriesWrites.isEmpty)
+
+        openSelectedStandardSeason()
+        _ = try await trace("exhaust-series-quota")
+        tap(send)
+        XCTAssertTrue(quota.waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await trace()
+        XCTAssertEqual(refused.quotaReads.last, 0)
+        XCTAssertTrue(refused.seriesWrites.isEmpty)
+        tap(form.buttons["Cancel"].firstMatch)
+        XCTAssertTrue(form.waitForNonExistence(timeout: 6))
+        _ = try await trace("restore-series-quota")
+
+        openSelectedStandardSeason()
+        tap(send)
+        XCTAssertTrue(verify.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<40 {
+            if verify.isEnabled { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertTrue(verify.isEnabled)
+        XCTAssertFalse(send.exists)
+        let pending = try await trace()
+        XCTAssertEqual(pending.refusedSeriesReadbacks, 1)
+        XCTAssertEqual(pending.seriesWrites.count, 1)
+        tap(verify)
+        XCTAssertTrue(form.waitForNonExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(sent.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Harbor Series"].exists)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch)
+        XCTAssertTrue(app.navigationBars["Harbor Shows"].waitForExistence(timeout: 8))
+
+        let observed = try await trace()
+        XCTAssertEqual(observed.seriesWrites, [.init(mediaId: stock.tmdb.series, mediaType: "tv", is4k: false, seasons: [3])])
+        XCTAssertEqual(observed.seriesReadbacks, [91])
+        XCTAssertEqual(observed.wrongViewer, 0)
+        XCTAssertTrue(observed.transport.isEmpty && observed.writes.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinHidesExactDetailsSectionsAndReviewRequests() async throws {
         let env = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_JELLYFIN_DETAIL_SECTIONS_"

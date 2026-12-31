@@ -1,6 +1,6 @@
 import Foundation
 
-enum SeerrRequestQuality: String, CaseIterable, Identifiable, Sendable {
+enum SeerrRequestQuality: String, Codable, CaseIterable, Identifiable, Sendable {
     case hd, ultraHD = "4k"
 
     var id: Self { self }
@@ -201,3 +201,119 @@ private struct SeerrRequestRejection: Decodable {
     let message: String?
     let error: String?
 }
+
+#if os(iOS)
+struct JellyfinPendingSeriesRequest: Codable, Equatable {
+    static let storageKey = "jellyfinLocalSeerrPendingSeriesRequests"
+
+    struct Owner: Codable, Equatable {
+        let accountID: String
+        let seriesID: String
+        let tmdbID: Int
+        let seerrUserID: Int
+    }
+
+    let owner: Owner
+    let quality: SeerrRequestQuality
+    let seasons: [Int]
+    let precedingIDs: [Int]
+}
+
+@MainActor
+struct JellyfinLocalSeriesRequestAccess {
+    let viewer: JellyfinDetailSections.Viewer
+    let item: MediaItem
+    let authorizationID: UUID?
+    let isCurrent: @MainActor () -> Bool
+
+    struct Snapshot {
+        let owner: JellyfinPendingSeriesRequest.Owner
+        let policy: SeerrRequestPolicy
+    }
+
+    private var client: SeerrClient { SeerrClient(server: MediaServer(session: viewer.session)) }
+
+    var allowsRequests: Bool {
+        let account = client.accountScope
+        let state = SeerrAccountState.shared
+        return isCurrent() && !state.blocks(account) && state.authorizationID(for: account) == authorizationID &&
+            !Task.isCancelled
+    }
+
+    func load(recheckSeries: Bool = false) async throws -> Snapshot {
+        guard allowsRequests else { throw CancellationError() }
+        let series = recheckSeries ? try await client.server.item(item.id) : item
+        guard allowsRequests, series.id == item.id, series.type == "Series",
+              let identity = JellyfinLocalSeerrIssueIdentity(item: series),
+              let user = try await client.confirmedJellyfinSeerrUser(isCurrent: { allowsRequests }),
+              allowsRequests, SeerrRequestQuality.allCases.contains(where: { user.canRequest(.tv, quality: $0) })
+        else { throw SeerrRequestCreationError.permission }
+
+        let detail = try await client.send(.detail(kind: .tv, id: identity.tmdbID), as: SeerrTitleDetails.self)
+        guard allowsRequests, detail.title.kind == .tv, detail.title.tmdbID == identity.tmdbID,
+              detail.title.isVisibleInSeerrDiscovery else { throw SeerrRequestCreationError.titleUnavailable }
+        if let linked = detail.title.mediaInfo?.jellyfinMediaId, !linked.isEmpty, linked != series.id {
+            throw SeerrRequestCreationError.titleUnavailable
+        }
+        let settings = user.canRequest(.tv, quality: .ultraHD)
+            ? try? await client.send(.publicSettings, as: SeerrPublicSettings.self) : nil
+        guard allowsRequests else { throw CancellationError() }
+        return Snapshot(owner: .init(accountID: viewer.session.accountID, seriesID: series.id,
+                                     tmdbID: identity.tmdbID, seerrUserID: user.id),
+                        policy: .init(title: detail.title, user: user, settings: settings))
+    }
+
+    func prepare(_ selection: SeerrRequestSelection, quality: SeerrRequestQuality,
+                 basedOn displayed: Snapshot) async throws -> JellyfinPendingSeriesRequest {
+        let fresh = try await load(recheckSeries: true)
+        guard allowsRequests, fresh.owner == displayed.owner else { throw SeerrRequestCreationError.permission }
+        let candidates: Set<Int>
+        switch selection {
+        case .movie:
+            throw SeerrRequestCreationError.titleUnavailable
+        case .allSeasons:
+            candidates = Set(displayed.policy.eligibleSeasonNumbers(for: quality))
+        case .seasons(let seasons):
+            candidates = Set(seasons)
+        }
+
+        let quota = try await client.send(.quota(userID: fresh.owner.seerrUserID), as: SeerrRequestQuota.self)
+        guard allowsRequests, quota.tv != nil else { throw SeerrRequestCreationError.permission }
+        var policy = fresh.policy
+        policy.quota = quota
+        let confirmed = try policy.selection(quality, seasonNumbers: candidates)
+        guard let seasons = confirmed.seasonNumbers else { throw SeerrRequestCreationError.seasonUnavailable }
+        return JellyfinPendingSeriesRequest(owner: fresh.owner, quality: quality, seasons: seasons,
+                                           precedingIDs: (policy.title.mediaInfo?.requests ?? []).compactMap(\.id))
+    }
+
+    func submit(_ pending: JellyfinPendingSeriesRequest) async throws {
+        guard allowsRequests else { throw CancellationError() }
+        try await client.submitRequest(kind: .tv, id: pending.owner.tmdbID, quality: pending.quality,
+                                       selection: .seasons(pending.seasons))
+    }
+
+    func verify(_ pending: JellyfinPendingSeriesRequest) async throws -> Snapshot {
+        let latest = try await load(recheckSeries: true)
+        guard allowsRequests, latest.owner == pending.owner else { throw SeerrRequestCreationError.permission }
+        let seasons = Set(pending.seasons)
+        let matches = (latest.policy.title.mediaInfo?.requests ?? []).filter {
+            guard let id = $0.id, id > 0 else { return false }
+            return !pending.precedingIDs.contains(id) && $0.ownerID == pending.owner.seerrUserID &&
+                $0.quality == pending.quality && $0.isOpen && $0.coveredSeasons == seasons
+        }
+        guard matches.count == 1, let id = matches.first?.id else { throw ReceiptUnconfirmed() }
+
+        let receipt = try await client.send(.requestDetails(id: id), as: SeerrRequestEntry.self)
+        guard allowsRequests, receipt.id == id, receipt.requestedBy?.id == pending.owner.seerrUserID,
+              receipt.type == .tv, receipt.media?.tmdbId == pending.owner.tmdbID, receipt.quality == pending.quality,
+              [1, 2].contains(receipt.status), receipt.seasonNumbers == pending.seasons,
+              receipt.seasons?.count == pending.seasons.count else { throw ReceiptUnconfirmed() }
+        return latest
+    }
+
+    struct ReceiptUnconfirmed: LocalizedError {
+        var errorDescription: String? { String(localized: "Couldn’t Verify Request") }
+    }
+}
+#endif

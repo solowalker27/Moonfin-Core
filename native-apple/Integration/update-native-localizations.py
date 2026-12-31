@@ -15,6 +15,8 @@ LITERALS = re.compile(
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
 TRANSLATION_KEYS = {
+    "Request More": "requestMore",
+    "Request More in 4K": "requestMore4k",
     "Movie Details": "calendarMovieDetails",
     "Details Sections": "detailSections",
     "Directors and Writers": "detailSectionCrew",
@@ -103,6 +105,20 @@ WRONG_CONTEXT_TRANSLATIONS = {
     },
 }
 NATIVE_TRANSLATIONS = {
+    "Verify Request": {
+        "de": "Anfrage prüfen",
+        "es": "Verificar solicitud",
+        "fr": "Vérifier la demande",
+        "it": "Verifica la richiesta",
+        "ja": "リクエストを確認",
+    },
+    "Couldn’t Verify Request": {
+        "de": "Anfrage konnte nicht bestätigt werden",
+        "es": "No se pudo verificar la solicitud",
+        "fr": "Impossible de vérifier la demande",
+        "it": "Impossibile verificare la richiesta",
+        "ja": "リクエストを確認できませんでした",
+    },
     "Movie Details Unavailable": {
         "de": "Filmdetails nicht verfügbar",
         "es": "Detalles de la película no disponibles",
