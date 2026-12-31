@@ -66,6 +66,197 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinIPhoneAutomaticallyRetunesOnlyAfterExactTunerRetirement() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard fixture["MOONFIN_STOCK_LIVE_RECOVERY"] == "auto-retune",
+              let address = fixture["MOONFIN_STOCK_LIVE_REWIND_URL"], let url = URL(string: address),
+              url.host() == "127.0.0.1", let item = fixture["MOONFIN_STOCK_LIVE_REWIND_ITEM"],
+              let title = fixture["MOONFIN_STOCK_LIVE_FAILURE_NAME"],
+              let password = fixture["MOONFIN_STOCK_LIVE_INFO_PASSWORD"],
+              let key = fixture["MOONFIN_STOCK_LIVE_REWIND_KEY"], !key.isEmpty else {
+            throw XCTSkip("Run with the disposable stock Jellyfin iPhone automatic retune fixture.")
+        }
+        struct Event: Decodable {
+            let phase: String
+            let status: Int
+            let item: String?
+            let session: String?
+            let source: String?
+            let tuner: String?
+            let ticks: Int64?
+            let paused: Bool?
+            let authorized: Bool?
+        }
+        struct Receipt: Decodable {
+            let events: [Event]
+            let recovery: [Event]
+            let recordingWrites: Int
+        }
+        let app = launchHome(provider: "Jellyfin", address: address, username: "dvr-viewer", password: password)
+        defer { app.terminate() }
+        continueAfterFailure = false
+
+        func request(_ route: String, method: String) async throws -> Data {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, method == "GET" ? 200 : 204)
+            return data
+        }
+        func command(_ action: String) async throws { _ = try await request(action, method: "POST") }
+        func state() async throws -> Receipt {
+            try JSONDecoder().decode(Receipt.self, from: await request("state", method: "GET"))
+        }
+        func waitFor(_ reason: String, until condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(45)
+            var receipt = try await state()
+            while !condition(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                receipt = try await state()
+            }
+            XCTAssertTrue(condition(receipt), reason)
+            return receipt
+        }
+        func exact(_ event: Event, _ tune: Event, requireTuner: Bool = true) -> Bool {
+            event.item == tune.item && event.session == tune.session && event.source == tune.source
+                && (!requireTuner || event.tuner == tune.tuner)
+        }
+        func verifySameOriginal(_ receipt: Receipt, through trace: Event, using tune: Event, requests: Int) {
+            XCTAssertTrue(exact(trace, tune))
+            XCTAssertEqual(receipt.recovery.filter { $0.phase == "negotiateRequest" }.count, requests)
+            XCTAssertEqual(receipt.events.filter { $0.phase == "start" }.count, requests)
+        }
+
+        let libraries = app.navigationBars["Libraries"]
+        let tab = app.tabBars.buttons["Libraries"].firstMatch
+        let window = app.windows.firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<4 where !libraries.exists {
+            let frame = tab.frame
+            window.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)
+            ).tap()
+            if libraries.waitForExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(libraries.exists, app.debugDescription)
+        tap(libraries.buttons["Live TV"])
+        let channelLabel = try XCTUnwrap(fixture["MOONFIN_STOCK_LIVE_INFO_CHANNEL"])
+        let number = try XCTUnwrap(channelLabel.split(separator: " ").first)
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                                             String(number), title)).firstMatch)
+
+        func play(sessions: Int) async throws -> Event {
+            tap(app.buttons["Watch Live"])
+            let opened = try await waitFor("The exact new viewer tune must actually advance in stock Jellyfin.") { receipt in
+                let starts = receipt.events.filter { $0.phase == "start" }
+                guard starts.count == sessions, let start = starts.last, start.item == item,
+                      start.status == 204, start.authorized == true else { return false }
+                return receipt.events.contains { $0.phase == "progress" && exact($0, start)
+                    && $0.paused == false && ($0.ticks ?? 0) >= 10_000_000 }
+            }
+            return try XCTUnwrap(opened.events.last { $0.phase == "start" })
+        }
+        func trace(_ phase: String, status: Int? = nil, tune: Event) async throws -> (Receipt, Event) {
+            let match = { (event: Event) in event.phase == phase && exact(event, tune)
+                && (status == nil || event.status == status) }
+            let receipt = try await waitFor("The exact tuner must reach \(phase).") { $0.recovery.contains(where: match) }
+            return (receipt, try XCTUnwrap(receipt.recovery.first(where: match)))
+        }
+        func closePlayer() {
+            tap(app.revealPlayerCloseControl())
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        let original = try await play(sessions: 1)
+        try await command("arm-accepted")
+        try await command("interrupt-live")
+        _ = try await trace("mediaFailure", status: 410, tune: original)
+        let (heldStop, stop) = try await trace("stopPending", tune: original)
+        verifySameOriginal(heldStop, through: stop, using: original, requests: 1)
+        XCTAssertFalse(heldStop.recovery.contains { $0.phase == "closePending" })
+        try await command("release-stop")
+        let (heldClose, close) = try await trace("closePending", tune: original)
+        verifySameOriginal(heldClose, through: close, using: original, requests: 1)
+        XCTAssertTrue(heldClose.recovery.contains { $0.phase == "terminalStop" && $0.status == 204 && exact($0, original) })
+        try await command("release-close")
+        let recovering = try await waitFor("The successor must continue real decoded stock playback without viewer Retry.") { receipt in
+            guard let new = receipt.events.last(where: { $0.phase == "start" && $0.session != original.session }) else { return false }
+            return receipt.events.contains { $0.phase == "progress" && exact($0, new)
+                && $0.paused == false && ($0.ticks ?? 0) >= 10_000_000 }
+        }
+        let adopted = try XCTUnwrap(recovering.events.last { $0.phase == "start" })
+        XCTAssertEqual(adopted.item, item)
+        XCTAssertEqual(adopted.source, original.source)
+        XCTAssertNotEqual(adopted.session, original.session)
+        XCTAssertEqual(recovering.events.filter { $0.phase == "start" }.count, 2)
+        let acceptedClose = try XCTUnwrap(recovering.recovery.firstIndex { $0.phase == "terminalClose" && $0.status == 204 })
+        let nextPlan = try XCTUnwrap(recovering.recovery.lastIndex { $0.phase == "negotiateRequest" })
+        XCTAssertLessThan(acceptedClose, nextPlan)
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        let preview = app.buttons["playback.guide.preview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        let selectedChannel = app.scrollViews["liveGuide.schedule"].buttons["liveGuide.channel." + item].firstMatch
+        XCTAssertTrue(selectedChannel.waitForExistence(timeout: 8) && selectedChannel.isSelected)
+        let first = try livePreviewSample(preview.screenshot())
+        try await Task.sleep(for: .milliseconds(600))
+        let second = try livePreviewSample(preview.screenshot())
+        XCTAssertGreaterThan(first.colored, 10)
+        XCTAssertGreaterThan(second.colored, 10)
+        XCTAssertTrue(zip(first.rgb, second.rgb).contains { abs(Int($0.0) - Int($0.1)) > 25 })
+        tap(app.buttons["playback.guide.close"])
+        try await command("finish-retune")
+        closePlayer()
+        _ = try await waitFor("Closing the adopted stock session must release its logical tuner.") {
+            $0.events.filter { $0.phase == "close" && $0.status == 204 }.count == 2
+        }
+
+        let refused = try await play(sessions: 3)
+        try await command("arm-refused")
+        try await command("interrupt-live")
+        _ = try await trace("mediaFailure", status: 410, tune: refused)
+        let (denied, deniedStop) = try await trace("terminalStop", status: 503, tune: refused)
+        verifySameOriginal(denied, through: deniedStop, using: refused, requests: 3)
+        let alert = app.alerts["Playback Unavailable"].firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 9), app.debugDescription)
+        let refusedFinal = try await state()
+        XCTAssertEqual(refusedFinal.recovery.filter { $0.phase == "negotiateRequest" }.count, 3)
+        XCTAssertFalse(refusedFinal.recovery.contains { $0.phase == "closePending" && exact($0, refused) })
+        try await command("finish-retune")
+        tap(alert.buttons["Close Player"])
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await waitFor("A deliberate close still releases the refused original tuner.") {
+            $0.events.filter { $0.phase == "close" && $0.status == 204 }.count == 3
+        }
+
+        let cancelled = try await play(sessions: 4)
+        try await command("arm-cancelled")
+        try await command("interrupt-live")
+        _ = try await trace("mediaFailure", status: 410, tune: cancelled)
+        _ = try await trace("stopPending", tune: cancelled)
+        try await command("release-stop")
+        let (cancelling, awaitingClose) = try await trace("closePending", tune: cancelled)
+        verifySameOriginal(cancelling, through: awaitingClose, using: cancelled, requests: 4)
+        closePlayer()
+        try await command("release-close")
+        _ = try await trace("terminalClose", status: 204, tune: cancelled)
+        try await Task.sleep(for: .seconds(2))
+        let final = try await state()
+        let starts = final.events.filter { $0.phase == "start" }
+        let stops = final.events.filter { $0.phase == "stop" && $0.status == 204 }
+        let closes = final.events.filter { $0.phase == "close" }
+        XCTAssertEqual(starts.map(\.session), [original, adopted, refused, cancelled].map(\.session))
+        XCTAssertEqual(stops.map(\.session), starts.map(\.session))
+        for (stop, start) in zip(stops, starts) {
+            XCTAssertTrue(exact(stop, start, requireTuner: false) && stop.tuner == nil && stop.authorized == true)
+        }
+        XCTAssertEqual(closes.map(\.tuner), starts.map(\.tuner))
+        XCTAssertTrue(closes.allSatisfy { $0.status == 204 && $0.authorized == true })
+        XCTAssertEqual(final.recovery.filter { $0.phase == "negotiateRequest" }.count, 4)
+        XCTAssertEqual(final.recordingWrites, 0)
+    }
+
+    @MainActor
     func testStockJellyfinIPhoneLivePortraitControlsStayReachable() async throws {
         try await verifyStockPhoneLive(.portraitControls)
     }

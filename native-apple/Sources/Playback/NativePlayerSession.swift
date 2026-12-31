@@ -492,6 +492,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var liveRecovery = LiveTVRecoveryState()
     @ObservationIgnored private var liveRecoveryWatch: Task<Void, Never>?
     @ObservationIgnored private var liveRecoveryWork: Task<Void, Never>?
+    @ObservationIgnored private var liveRecoveryOriginal: PlaybackServer.Stream?
     #if os(iOS)
     @ObservationIgnored private var jellyfinHLSReconnect: Task<Void, Never>?
     @ObservationIgnored private var jellyfinHLSReconnectDeadline: ContinuousClock.Instant?
@@ -2600,6 +2601,7 @@ final class NativePlayerSession {
         cancelLiveRecoveryWatch()
         liveRecoveryWork?.cancel()
         liveRecoveryWork = nil
+        liveRecoveryOriginal = nil
         liveRecovery = LiveTVRecoveryState()
         liveRecoveryAttempt = nil
         #if os(iOS)
@@ -5420,6 +5422,7 @@ final class NativePlayerSession {
         guard generation == attempt, !Task.isCancelled else { return }
         liveRecoveryWork = nil
         liveRecovery.budget.finished(at: ContinuousClock.now)
+        guard prompt == nil else { return }
         if liveRecovery.terminal {
             if action == .escalate { giveUpLiveRecovery() }
             else { scheduleLiveFailureRecovery() }
@@ -5439,23 +5442,41 @@ final class NativePlayerSession {
         }
         let position = currentMediaTime
         let previous = stream
+        let requiresConfirmedRetirement: Bool
+        #if os(iOS)
+        requiresConfirmedRetirement = UIDevice.current.userInterfaceIdiom == .phone && startedReporting
+            && !player.isExternalPlaybackActive && previous.map(server.isExactJellyfinLiveRecoveryStream) == true
+        #else
+        requiresConfirmedRetirement = false
+        #endif
+        if requiresConfirmedRetirement { liveRecoveryOriginal = previous }
+        let original = liveRecoveryOriginal
         isLoading = true
         removeItemObservers()
         player.pause()
-        if startedReporting { reportProgress(.stop, at: position) }
-        else if let previous { release(stream: previous, from: server) }
+        if startedReporting {
+            reportProgress(.stop, at: position, requiresAcceptedJellyfinStop: requiresConfirmedRetirement,
+                           refusesJellyfinStopRedirects: requiresConfirmedRetirement, releaseAfterStop: !requiresConfirmedRetirement)
+        } else if let previous {
+            release(stream: previous, from: server)
+        }
+        // Recovery owns the old reference while Stop and Close settle, even after the viewer leaves.
         startedReporting = false
         canReportPosition = false
         stream = nil
         replaceNativeItem(with: nil)
         lastObservedPlaybackTime = nil
-        _ = await reportTask?.value
+        if requiresConfirmedRetirement, let previous {
+            guard await confirmAutomaticLiveRetirement(previous, server: server, attempt: attempt) else { return }
+        } else {
+            _ = await reportTask?.value
+        }
         guard generation == attempt, !Task.isCancelled else { return }
 
         do {
             let force = forceTranscoding || (escalate && liveRecovery.method != "DirectPlay")
             let replacement = try await server.resolve(forceTranscoding: force, initialTime: 0,
-                                                       quality: qualityOverride, timeout: 30)
+                                                       quality: qualityOverride, timeout: 30, recoveringLiveStream: original)
             guard generation == attempt, !Task.isCancelled else {
                 release(stream: replacement, from: server)
                 return
@@ -5466,12 +5487,37 @@ final class NativePlayerSession {
                 return
             }
             stream = replacement
+            liveRecoveryOriginal = nil
             liveRecovery.terminal = false
             await install(stream: replacement, policy: nil, initialTime: 0, attempt: attempt)
         } catch {
             guard generation == attempt, !Task.isCancelled else { return }
             liveRecovery.terminal = true
         }
+    }
+
+    private func confirmAutomaticLiveRetirement(_ original: PlaybackServer.Stream, server: PlaybackServer, attempt: Int) async -> Bool {
+        let stopped = await reportTask?.value == true
+        var closed = false
+        if stopped {
+            release(stream: original, from: server, refusesLiveCloseRedirects: true)
+            closed = await reportTask?.value == true
+        }
+        guard generation == attempt, !Task.isCancelled else {
+            if !closed { release(stream: original, from: server) }
+            return false
+        }
+        guard closed else {
+            // Offer the existing Retry or Close actions without automatically allocating another tuner.
+            stream = original
+            startedReporting = !stopped
+            liveRecovery.wantsPlayback = false
+            liveRecoveryAttempt = nil
+            isLoading = false
+            prompt = .playback("The server didn’t confirm that the old channel closed.", canTranscode: false)
+            return false
+        }
+        return true
     }
 
     private func restoreLivePosition(in item: AVPlayerItem) {
@@ -5947,11 +5993,11 @@ final class NativePlayerSession {
         return player.timeControlStatus == .paused
     }
 
-    private func release(stream: PlaybackServer.Stream, from server: PlaybackServer) {
+    private func release(stream: PlaybackServer.Stream, from server: PlaybackServer, refusesLiveCloseRedirects: Bool = false) {
         let previous = reportTask
         reportTask = Task {
             _ = await previous?.value
-            return await server.release(stream)
+            return await server.release(stream, refusesLiveCloseRedirects: refusesLiveCloseRedirects)
         }
     }
 

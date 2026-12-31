@@ -38,6 +38,8 @@ TV_RECOVERY_TESTS = {
                           "testSiriRemoteNamesTheRetunedStockJellyfinChannelWhenItFails"),
 }
 IPHONE_RECOVERY_TESTS = {
+    "auto-retune": ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
+                    "testStockJellyfinIPhoneAutomaticallyRetunesOnlyAfterExactTunerRetirement"),
     "transient": ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
                   "testStockJellyfinIPhoneLiveKeepsRewindAfterOnePlaylistFailure"),
     "retry": ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
@@ -197,7 +199,10 @@ class RecoveryRelay(RewindRelay):
             return self.reply(404)
         with server.lock:
             if path == "/fixture/interrupt-live":
-                original = next((event for event in server.receipt["events"] if event["phase"] == "start"
+                events = server.receipt["events"]
+                if server.live_recovery == "auto-retune":
+                    events = reversed(events)
+                original = next((event for event in events if event["phase"] == "start"
                                  and event["item"] == server.channel_id and event["authorized"]
                                  and 200 <= event["status"] < 300), None)
                 if original is None or server.live_interruption is not None:
@@ -227,7 +232,9 @@ class RecoveryRelay(RewindRelay):
                     return None
                 server.refused_playlist = True
             status = 503 if server.live_recovery == "transient" else 410
-            if not any(event["phase"] == "mediaFailure" for event in server.receipt["recovery"]):
+            if not any(event["phase"] == "mediaFailure"
+                       and (server.live_recovery != "auto-retune" or event["session"] == scope[0])
+                       for event in server.receipt["recovery"]):
                 self.trace_recovery("mediaFailure", status, scope)
             return status
 
@@ -272,6 +279,87 @@ class RecoveryRelay(RewindRelay):
                             and not any(event["phase"] == "mediaRestored" for event in server.receipt["recovery"])):
                         self.trace_recovery("mediaRestored", status, scope)
         return super().reply(status, body, content_type, headers)
+
+
+class AutomaticRetuneRelay(RecoveryRelay):
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        control = path.removeprefix("/fixture/")
+        if path == control or control not in {"arm-accepted", "arm-refused", "arm-cancelled",
+                                                "release-stop", "release-close", "finish-retune"}:
+            return super().do_POST()
+        server = self.server
+        if self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key:
+            return self.reply(404)
+        with server.lock:
+            if control.startswith("arm-"):
+                server.retirement_outcome = control.removeprefix("arm-")
+                server.live_interruption = None
+                server.retirement_gates = {name: Event() for name in ("stop", "close")}
+                server.retirement_observed.clear()
+            elif control == "finish-retune":
+                server.live_interruption = None
+                server.retirement_outcome = None
+            else:
+                server.retirement_gates[control.removeprefix("release-")].set()
+        return self.reply(204)
+
+    def request_rejection(self, path, query, body):
+        server = self.server
+        if self.command != "POST" or not self.authorized(query):
+            return None
+        if path.lower() == f"/items/{server.channel_id.lower()}/playbackinfo" and body:
+            payload = json.loads(body)
+            if payload.get("UserId") == server.viewer_id and payload.get("AutoOpenLiveStream") is True:
+                with server.lock:
+                    self.trace_recovery("negotiateRequest", 0)
+            return None
+        with server.lock:
+            scope = server.live_interruption
+            outcome = server.retirement_outcome
+            if not scope or not outcome:
+                return None
+            session, source, tuner = scope
+            if path == "/Sessions/Playing/Stopped" and body:
+                report = json.loads(body)
+                if (report.get("ItemId"), report.get("PlaySessionId"), report.get("MediaSourceId"),
+                    report.get("LiveStreamId")) != (server.channel_id, session, source, None):
+                    return None
+                phase = "stop"
+            elif path == "/LiveStreams/Close" and query.get("livestreamid") == tuner:
+                phase = "close"
+            else:
+                return None
+            if phase in server.retirement_observed:
+                return None
+            server.retirement_observed.add(phase)
+            self.trace_recovery(phase + "Pending", 0, scope)
+            release = server.retirement_gates[phase]
+        if outcome == "refused" and phase == "stop":
+            self.observe_response(path, query, body, 503)
+            return 503
+        if not release.wait(timeout=13):
+            self.observe_response(path, query, body, 504)
+            return 504
+        return None
+
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        server = self.server
+        if not self.authorized(query) or self.command != "POST":
+            return
+        with server.lock:
+            scope = server.live_interruption
+            if not scope:
+                return
+            session, source, tuner = scope
+            if path == "/Sessions/Playing/Stopped" and body:
+                report = json.loads(body)
+                if (report.get("ItemId"), report.get("PlaySessionId"), report.get("MediaSourceId"),
+                    report.get("LiveStreamId")) == (server.channel_id, session, source, None):
+                    self.trace_recovery("terminalStop", status, scope)
+            elif path == "/LiveStreams/Close" and query.get("livestreamid") == tuner:
+                self.trace_recovery("terminalClose", status, scope)
 
 
 class QualityRelay(RewindRelay):
@@ -461,7 +549,7 @@ def main():
     scenario.add_argument("--live-quality", choices=("accepted", "refused", "stop-refused", "stop-held-close",
                                                      "stop-held-refused-close"),
                           help="Verify native live quality with a stock manifest and controlled request outcomes.")
-    scenario.add_argument("--live-recovery", choices=("transient", "retry", "retry-after-retune"),
+    scenario.add_argument("--live-recovery", choices=("transient", "retry", "retry-after-retune", "auto-retune"),
                           help="Verify playback through a scoped stock Jellyfin live interruption.")
     scenario.add_argument("--portrait-controls", action="store_true",
                           help="Verify iPhone Live TV accessory layout once the stock rewind buffer grows.")
@@ -471,6 +559,10 @@ def main():
     iphone_quality = options.iphone and options.live_quality is not None
     guided_fixture = info_context or iphone_recovery or options.portrait_controls or iphone_quality
     recovery_retune = options.live_recovery == "retry-after-retune"
+    automatic_retune = options.live_recovery == "auto-retune"
+    if automatic_retune and not options.iphone:
+        parser.error("Automatic recovery verification requires --iphone.")
+    fixture_label = ["--label", "org.moonfin.fixture=iphone-live-auto-retune"] if automatic_retune else []
     if options.portrait_controls and not options.iphone:
         parser.error("--portrait-controls requires --iphone.")
     if options.iphone and not (options.live_info_retune or iphone_recovery or options.portrait_controls or iphone_quality):
@@ -506,13 +598,13 @@ def main():
             if int(source_media["format"]["bit_rate"]) <= 2_000_000:
                 raise RuntimeError("The synthetic channel must start above the user-selected bitrate cap.")
             tuner_source = tuner_source.replace("430_000", "3_800_000")
-        docker("network", "create", network)
+        docker("network", "create", *fixture_label, network)
         cleanup.callback(docker, "network", "rm", network)
-        tuner = docker("run", "--detach", "--rm", "--network", network, "--network-alias", "tuner",
+        tuner = docker("run", "--detach", "--rm", *fixture_label, "--network", network, "--network-alias", "tuner",
                        "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
                        "python:3.11-slim", "python", "-c", tuner_source)
         cleanup.callback(docker, "stop", tuner)
-        jellyfin = docker("run", "--detach", "--rm", "--network", network, "--publish", "127.0.0.1::8096",
+        jellyfin = docker("run", "--detach", "--rm", *fixture_label, "--network", network, "--publish", "127.0.0.1::8096",
                           "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
                           "--mount", f"type=bind,source={root / 'config'},target=/config",
                           "--mount", f"type=bind,source={root / 'cache'},target=/cache",
@@ -606,6 +698,7 @@ def main():
         relay = None
         if options.appletv or options.iphone:
             handler = (LiveInfoContextRelay if options.live_info_retune else QualityRelay if options.live_quality
+                       else AutomaticRetuneRelay if automatic_retune
                        else RecoveryRelay if options.live_recovery else RewindRelay)
             relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
             relay.upstream = urlsplit(address)
@@ -628,6 +721,10 @@ def main():
                 relay.live_interruption = None
                 relay.live_media = {}
                 relay.refused_playlist = False
+            if automatic_retune:
+                relay.retirement_outcome = None
+                relay.retirement_gates = {}
+                relay.retirement_observed = set()
             if options.live_info_retune:
                 relay.refuse_context = False
                 relay.hold_context = False
@@ -680,7 +777,8 @@ def main():
                     codec != "copy" for codec in rendered_video_codecs(root / "config")):
                 raise RuntimeError("Stock Jellyfin did not render the changed quality with a video encoder.")
             if relay and (not options.live_quality or iphone_quality or options.live_quality.startswith("stop-")):
-                expected_tunes = 3 if options.live_info_retune or recovery_retune else 2 if options.live_recovery == "retry" else 1
+                expected_tunes = (4 if automatic_retune else 3 if options.live_info_retune or recovery_retune
+                                  else 2 if options.live_recovery == "retry" else 1)
                 if docker("logs", tuner).splitlines().count("Opened tuner channel") != expected_tunes:
                     raise RuntimeError(f"Expected exactly {expected_tunes} stock tuner opens.")
         finally:

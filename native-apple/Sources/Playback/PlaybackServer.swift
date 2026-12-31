@@ -164,7 +164,8 @@ struct PlaybackServer {
                  timeout: TimeInterval = 180, googleCast: Bool = false,
                  jellyfinBitmapSelection: PlaybackSubtitleChoice? = nil,
                  preferringNativeJellyfinSubtitle: Bool = false,
-                 keepingOriginalLiveStream original: Stream? = nil) async throws -> Stream {
+                 keepingOriginalLiveStream original: Stream? = nil,
+                 recoveringLiveStream recovery: Stream? = nil) async throws -> Stream {
         if let recording = request.activeRecording {
             guard !googleCast, sourceID == nil, quality == nil, jellyfinBitmapSelection == nil else {
                 throw PlaybackFailure("The active recording cannot change streams.")
@@ -178,7 +179,7 @@ struct PlaybackServer {
         let preferredTracks = request.trackSelection.flatMap { selection in
             (request.serverKind == .jellyfin || request.serverKind == .emby) && !request.isLive && selection.isExplicit ? selection : nil
         }
-        let requestedSource = sourceID ?? request.mediaSourceID ?? preferredTracks?.sourceID
+        let requestedSource = recovery?.sourceID ?? sourceID ?? request.mediaSourceID ?? preferredTracks?.sourceID
         var selectedTracks: PlaybackTrackSelection? = preferredTracks.flatMap { selection in
             guard let requestedSource, let selectedSource = selection.sourceID,
                   selectedSource.caseInsensitiveCompare(requestedSource) == .orderedSame else { return nil }
@@ -304,9 +305,21 @@ struct PlaybackServer {
 
         let path = baseURL.appending(component: "Items").appending(component: request.itemID).appending(component: "PlaybackInfo")
         let url = path.appending(queryItems: playbackQuery)
-        let data = try await send(url, method: "POST", body: payload, timeout: timeout)
+        let data = try await send(url, method: "POST", body: payload, timeout: timeout, refusesRedirects: recovery != nil)
 
         let info = try JSONDecoder().decode(PlaybackInfo.self, from: data)
+        let scopedLiveQuality = recovery == nil ? quality : quality ?? .automatic
+        let protectedLiveOriginal = original ?? recovery
+        if let recovery,
+           info.errorCode != nil || info.sources.count != 1 || info.sessionID?.isEmpty != false
+            || info.sessionID == recovery.sessionID
+            || info.sources.first?.id.caseInsensitiveCompare(recovery.sourceID ?? "") != .orderedSame {
+            if info.sources.count == 1, let source = info.sources.first, info.sessionID?.isEmpty == false {
+                await releaseRejectedLiveQualitySource(source, sessionID: info.sessionID, quality: scopedLiveQuality,
+                                                       preserving: recovery)
+            }
+            throw PlaybackFailure("The server did not provide a compatible stream.")
+        }
         guard info.errorCode == nil else {
             if original != nil, info.sources.count == 1, let source = info.sources.first, info.sessionID?.isEmpty == false {
                 await releaseRejectedLiveQualitySource(source, sessionID: info.sessionID, quality: quality, preserving: original)
@@ -350,7 +363,8 @@ struct PlaybackServer {
                 throw PlaybackFailure("The server did not provide a stream compatible with the native player.")
             }
         } catch {
-            await releaseRejectedLiveQualitySource(source, sessionID: info.sessionID, quality: quality, preserving: original)
+            await releaseRejectedLiveQualitySource(source, sessionID: info.sessionID, quality: scopedLiveQuality,
+                                                       preserving: protectedLiveOriginal)
             throw error
         }
 
@@ -399,7 +413,8 @@ struct PlaybackServer {
 
         guard var streamURL = URLComponents(url: urlAndMethod.0, resolvingAgainstBaseURL: false),
               PlaybackHTTP.sameOrigin(baseURL, urlAndMethod.0) else {
-            await releaseRejectedLiveQualitySource(source, sessionID: info.sessionID, quality: quality, preserving: original)
+            await releaseRejectedLiveQualitySource(source, sessionID: info.sessionID, quality: scopedLiveQuality,
+                                                       preserving: protectedLiveOriginal)
             throw PlaybackFailure("The server returned a stream on a different address.")
         }
 
@@ -519,6 +534,10 @@ struct PlaybackServer {
             return rendition
         }
         #endif
+        if let recovery, !isExactJellyfinLiveRecoveryStream(resolved) {
+            await releaseRejectedLiveQualityStream(resolved, preserving: recovery)
+            throw PlaybackFailure("The server did not provide a compatible stream.")
+        }
         return resolved
     }
 
@@ -930,6 +949,21 @@ struct PlaybackServer {
               lines.contains(where: { $0.hasPrefix("#EXT-X-STREAM-INF:") || $0.hasPrefix("#EXTINF:") }) else { throw failure }
     }
 
+    func isExactJellyfinLiveRecoveryStream(_ stream: Stream) -> Bool {
+        guard request.serverKind == .jellyfin, request.isLive, request.localURL == nil,
+              !request.accessToken.isEmpty, !request.authorization.isEmpty, !request.userID.isEmpty,
+              PlaybackHTTP.sameOrigin(baseURL, stream.url), stream.url.pathExtension.lowercased() == "m3u8",
+              isJellyfinChannelHLS(stream.url), stream.method == "Transcode" || stream.method == "DirectStream",
+              let sessionID = stream.sessionID, !sessionID.isEmpty,
+              let sourceID = stream.sourceID, !sourceID.isEmpty,
+              let tunerID = stream.liveStreamID, !tunerID.isEmpty,
+              let query = URLComponents(url: stream.url, resolvingAgainstBaseURL: false)?.queryItems else { return false }
+        func matches(_ name: String, _ value: String) -> Bool {
+            query.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }.map(\.value) == [value]
+        }
+        return matches("PlaySessionId", sessionID) && matches("MediaSourceId", sourceID) && matches("LiveStreamId", tunerID)
+    }
+
     private func isJellyfinChannelHLS(_ url: URL) -> Bool {
         let prefix = baseURL.appending(component: "Videos").deletingLastPathComponent().pathComponents
         let parts = url.pathComponents
@@ -1050,7 +1084,8 @@ struct PlaybackServer {
     }
 
     @discardableResult
-    func release(_ stream: Stream, requiresAcceptedEncoderRelease: Bool = false) async -> Bool {
+    func release(_ stream: Stream, requiresAcceptedEncoderRelease: Bool = false,
+                 refusesLiveCloseRedirects: Bool = false) async -> Bool {
         if let plex {
             await plex.release(stream, isAudio: request.isAudio)
             return true
@@ -1059,7 +1094,7 @@ struct PlaybackServer {
         if let liveStreamID = stream.liveStreamID, !liveStreamID.isEmpty {
             let url = baseURL.appending(path: "LiveStreams/Close")
                 .appending(queryItems: [URLQueryItem(name: "LiveStreamId", value: liveStreamID)])
-            released = (try? await send(url, method: "POST")) != nil
+            released = (try? await send(url, method: "POST", refusesRedirects: refusesLiveCloseRedirects)) != nil
         }
         if stream.usesServerEncoder || stream.method == "Transcode" {
             guard let deviceID = request.deviceID, !deviceID.isEmpty,
