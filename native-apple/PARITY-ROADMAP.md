@@ -2,18 +2,18 @@
 
 ## Progress at a glance
 
-**149 of 180 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**150 of 181 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 38 | 1 | 3 | 2 |
 | iPhone and shared catalog | 44 | 0 | 3 | 1 |
-| iPhone and shared personal features | 9 | 0 | 2 | 2 |
+| iPhone and shared personal features | 10 | 0 | 2 | 2 |
 | Apple TV | 37 | 0 | 3 | 1 |
 | iPad | 17 | 1 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **149** | **2** | **19** | **10** |
+| **Total** | **150** | **2** | **19** | **10** |
 
 **Active work** covers iPhone Home playback from saved Originals and iPad Movie Library Folder View. The next reachable companion workflow is being audited.
 
@@ -145,6 +145,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Friends message notifications** | iPhone Friends Privacy controls notification consent and announces eligible incoming previews in the active inbox. |
 | Complete | **Foreground Friends announcements and playback mute** | Authorized new iPhone Friends messages appear while browsing, with default-on mute during eligible full-screen Jellyfin Movie playback. |
 | Needs verification | **Moonbase Games alphabet and search** | Verify the native Games library can enter Systems, then confirm exact title and filename word-prefix and letter filters. The existing library row did not enter Systems on either signed baseline. |
+| Complete | **Open the Friends thread from a banner** | Eligible iPhone foreground banners open the exact authorized conversation Details and retain the original browsing location. |
 | Planned | **Games, achievements and privacy** | Expand supported cores, controller configuration and save conflict resolution, plus After Hours and remaining Friends privacy actions. |
 | Needs verification | **Accessibility and localization** | Cover physical VoiceOver and keyboard access, larger text, Reduce Motion, right-to-left layout, plurals, theme detail and Kids Mode or screensaver edge cases. |
 
@@ -327,7 +328,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 ### Platform, personal and provider foundations
 
-- Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs. iPhone Friends Privacy controls foreground message announcements and offers Movie playback mute. Apple TV Home opens the exact saved-account chooser.
+- Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs. iPhone Friends Privacy controls foreground message announcements and offers Movie playback mute. Eligible banners open the exact conversation. Apple TV Home opens the exact saved-account chooser.
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes. iPad Jellyfin Settings uses adaptive native categories.
 - iPad launches on iOS 27. Calendar, Movie, Series and Episode Quick Look, Appearance, Guide and saved episodes retain their state across rotation. The standalone Guide scales with Dynamic Type, and Downloads offers wide navigation, local season queues and scoped removal.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links. Jellyfin screensaver Preview respects exact genre exclusions selected with Siri.
