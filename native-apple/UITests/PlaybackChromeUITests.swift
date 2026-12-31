@@ -3828,6 +3828,180 @@ final class JellyfinAlbumAccessoryUITests: XCTestCase {
         XCTAssertTrue(final.unexpectedWrites.isEmpty)
     }
 
+    func testStockIPhoneMusicSleepTimerHoldsOnlyTheExactFinishedTrack() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_ALBUM_SLEEP_TIMER"] == "YES",
+              let address = environment["MOONFIN_ALBUM_CONTROLS_URL"], let url = URL(string: address), url.host == "127.0.0.1",
+              let password = environment["MOONFIN_ALBUM_CONTROLS_PASSWORD"],
+              let key = environment["MOONFIN_ALBUM_CONTROLS_KEY"], !key.isEmpty else {
+            throw XCTSkip("Run the disposable Jellyfin Music Sleep Timer fixture.")
+        }
+        continueAfterFailure = false
+        executionTimeAllowance = 300
+
+        struct Receipt: Decodable {
+            struct Track: Decodable { let id: String; let title: String }
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let source: String?
+                let session: String?
+                let ticks: Int64?
+                let method: String?
+            }
+            struct Stop: Decodable { let item: String?; let session: String?; let authorized: Bool; let phase: String }
+            let viewer: String
+            let album: String
+            let tracks: [Track]
+            let events: [Event]
+            let stopAttempts: [Stop]
+            let unexpectedWrites: [String]
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" && $0.status == 204 } }
+            var stops: [Event] { events.filter { $0.path == "/Sessions/Playing/Stopped" } }
+        }
+
+        func stock(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func waitForStock(_ message: String, seconds: Int = 16, _ ready: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            var latest = try await stock()
+            while !ready(latest) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                latest = try await stock()
+            }
+            XCTAssertTrue(ready(latest), message)
+            return latest
+        }
+
+        let initial = try await stock()
+        let tracks = initial.tracks
+        XCTAssertEqual(tracks.count, 3)
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], initial.viewer),
+                               (app.secureTextFields["login.password"], password)] {
+            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+            field.tap()
+            field.typeText(value)
+        }
+        app.buttons["login.signIn"].tap()
+        let passwordSheet = app.sheets["Save Password?"]
+        let later = passwordSheet.buttons["Not Now"].firstMatch
+        if later.waitForExistence(timeout: 3) {
+            later.tap()
+            if !passwordSheet.waitForNonExistence(timeout: 2), later.exists { tapAlbumControl(later, in: app) }
+            XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let album = app.buttons["catalog.item." + initial.album].firstMatch
+        XCTAssertTrue(album.waitForExistence(timeout: 12), app.debugDescription)
+        tapAlbumControl(album.staticTexts[album.label].firstMatch, in: app)
+        tapAlbumControl(app.buttons["detail.play-container"].firstMatch, in: app)
+        let first = try await waitForStock("The exact original album track begins Direct Play.") {
+            $0.starts.contains { $0.item == tracks[0].id && $0.method == "DirectPlay" && $0.authorized }
+        }
+        let original = try XCTUnwrap(first.starts.first?.session)
+        let timer = app.buttons["playback.music.sleepTimer"].firstMatch
+        let repeatControl = app.buttons["playback.music.repeat"].firstMatch
+        let speed = app.buttons["playback.music.speed"].firstMatch
+        let close = app.buttons["playback-close"].firstMatch
+
+        func checkTimer(_ title: String) {
+            XCTAssertTrue(timer.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(timer.value as? String, title)
+        }
+        func chooseTimer(_ title: String) {
+            tapAlbumControl(timer, in: app)
+            tapAlbumControl(app.buttons[title].firstMatch, in: app)
+            checkTimer(title)
+        }
+
+        checkTimer("Off")
+        tapAlbumControl(timer, in: app)
+        for title in ["Off", "15 min", "30 min", "60 min", "End of track"] {
+            XCTAssertTrue(app.buttons[title].firstMatch.waitForExistence(timeout: 5), title)
+        }
+        let presets = XCTAttachment(screenshot: app.screenshot())
+        presets.name = "Native Jellyfin album sleep timer choices"
+        presets.lifetime = .keepAlways
+        add(presets)
+        tapAlbumControl(app.buttons["15 min"].firstMatch, in: app)
+        checkTimer("15 min")
+        chooseTimer("Off")
+        tapAlbumControl(repeatControl, in: app)
+        XCTAssertEqual(repeatControl.value as? String, "All")
+        chooseTimer("End of track")
+        tapAlbumControl(speed, in: app)
+        tapAlbumControl(app.buttons["2×"].firstMatch, in: app)
+        XCTAssertEqual(speed.value as? String, "2×")
+        _ = try await stock("hold")
+        let held = try await waitForStock("At the exact source end, no successor may start while the original Stop is held.", seconds: 40) {
+            $0.stopAttempts.contains { $0.session == original && $0.item == tracks[0].id && $0.authorized && $0.phase == "hold" }
+        }
+        XCTAssertEqual(held.starts.compactMap(\.item), [tracks[0].id])
+        XCTAssertFalse(held.stops.contains { $0.session == original })
+        _ = try await stock("release")
+        let stopped = try await waitForStock("Stock accepts the original Stop at the real source ending.") {
+            $0.stops.contains { $0.session == original && $0.status == 204 }
+        }
+        let exactStop = try XCTUnwrap(stopped.stops.first { $0.session == original })
+        XCTAssertEqual(exactStop.source, tracks[0].id)
+        XCTAssertEqual(Double(exactStop.ticks ?? 0) / 10_000_000, 55, accuracy: 0.12)
+        XCTAssertTrue(app.buttons["Play Again"].waitForExistence(timeout: 8), app.debugDescription)
+        let asleep = try await stock()
+        XCTAssertEqual(asleep.starts.compactMap(\.item), [tracks[0].id])
+
+        tapAlbumControl(app.buttons["playback.queue"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Playback Queue"].waitForExistence(timeout: 8), app.debugDescription)
+        tapAlbumControl(app.buttons["playback.queue.item." + tracks[1].id].firstMatch, in: app)
+        let second = try await waitForStock("Deliberate Queue selection opens the next exact album track.") {
+            $0.starts.contains { $0.item == tracks[1].id && $0.status == 204 }
+        }
+        let secondSession = try XCTUnwrap(second.starts.last?.session)
+        checkTimer("Off")
+        let unmodifiedRepeat = try XCTUnwrap(repeatControl.value as? String)
+        XCTAssertEqual(unmodifiedRepeat, "All")
+        tapAlbumControl(repeatControl, in: app)
+        XCTAssertEqual(repeatControl.value as? String, "One")
+        tapAlbumControl(repeatControl, in: app)
+        XCTAssertEqual(repeatControl.value as? String, "Off")
+
+        chooseTimer("End of track")
+        tapAlbumControl(app.buttons["playback.album.minimize"].firstMatch, in: app)
+        let reopen = app.buttons["playback.album.accessory.open"].firstMatch
+        XCTAssertTrue(reopen.waitForExistence(timeout: 8))
+        XCTAssertEqual(reopen.label, tracks[1].title)
+        tapAlbumControl(reopen, in: app)
+        checkTimer("Off")
+        chooseTimer("End of track")
+        chooseTimer("Off")
+        let third = try await waitForStock("Off leaves ordinary natural progression intact.", seconds: 42) {
+            $0.starts.contains { $0.item == tracks[2].id && $0.status == 204 }
+        }
+        let finalSession = try XCTUnwrap(third.starts.last?.session)
+        checkTimer("Off")
+        tapAlbumControl(close, in: app)
+        let finished = try await waitForStock("Native Close stops the final exact album track once.") {
+            $0.stops.contains { $0.session == finalSession && $0.status == 204 }
+        }
+        XCTAssertEqual(finished.starts.compactMap(\.item), tracks.map(\.id))
+        XCTAssertEqual(finished.stops.compactMap(\.session), [original, secondSession, finalSession])
+        XCTAssertEqual(finished.stopAttempts.count, 3)
+        XCTAssertTrue((finished.starts + finished.stops).allSatisfy { $0.status == 204 && $0.authorized && $0.method == "DirectPlay" })
+        XCTAssertTrue(finished.unexpectedWrites.isEmpty)
+    }
+
     func testStockIPhoneAlbumRadioUsesOwnedTracksAfterExactStop() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_STOCK_ALBUM_RADIO_URL"], let url = URL(string: address),
@@ -3920,13 +4094,13 @@ final class JellyfinAlbumAccessoryUITests: XCTestCase {
         let later = passwordSheet.buttons["Not Now"].firstMatch
         if later.waitForExistence(timeout: 3) {
             later.tap()
-            if !passwordSheet.waitForNonExistence(timeout: 2), later.exists { tapRadioControl(later, in: app) }
+            if !passwordSheet.waitForNonExistence(timeout: 2), later.exists { tapAlbumControl(later, in: app) }
             XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5))
         }
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
         let album = app.buttons["catalog.item." + initial.album].firstMatch
         XCTAssertTrue(album.waitForExistence(timeout: 12), app.debugDescription)
-        tapRadioControl(album.staticTexts[album.label].firstMatch, in: app)
+        tapAlbumControl(album.staticTexts[album.label].firstMatch, in: app)
         let startAlbum = app.buttons["detail.play-container"].firstMatch
         let next = app.buttons["playback.music.next"].firstMatch
         let repeatButton = app.buttons["playback.music.repeat"].firstMatch
@@ -3942,11 +4116,11 @@ final class JellyfinAlbumAccessoryUITests: XCTestCase {
             XCTAssertEqual(repeatButton.value as? String, label)
         }
         func openQueue() {
-            tapRadioControl(queueButton, in: app)
+            tapAlbumControl(queueButton, in: app)
             XCTAssertTrue(app.navigationBars["Playback Queue"].waitForExistence(timeout: 8))
         }
         func closeQueue() {
-            tapRadioControl(app.navigationBars["Playback Queue"].buttons["Done"], in: app)
+            tapAlbumControl(app.navigationBars["Playback Queue"].buttons["Done"], in: app)
         }
         func starts(_ count: Int, _ item: String) async throws -> Receipt {
             let result = try await waitForStock("The exact requested album occurrence must start.", seconds: 28) {
@@ -3958,25 +4132,25 @@ final class JellyfinAlbumAccessoryUITests: XCTestCase {
             return result
         }
 
-        tapRadioControl(startAlbum, in: app)
+        tapAlbumControl(startAlbum, in: app)
         let original = try await starts(1, tracks[0].id)
         XCTAssertTrue(original.mixes.isEmpty)
         assertRepeat("Off")
-        tapRadioControl(repeatButton, in: app)
+        tapAlbumControl(repeatButton, in: app)
         assertRepeat("All")
-        tapRadioControl(next, in: app)
+        tapAlbumControl(next, in: app)
         let second = try await starts(2, tracks[1].id)
         XCTAssertTrue(second.mixes.isEmpty)
-        tapRadioControl(repeatButton, in: app)
+        tapAlbumControl(repeatButton, in: app)
         assertRepeat("One")
         _ = try await state("hold-mix")
-        tapRadioControl(repeatButton, in: app)
+        tapAlbumControl(repeatButton, in: app)
         assertRepeat("Off")
         let heldMix = try await waitForStock("Repeat Off may query the exact current authorized track.") {
             $0.mixes.contains { $0.item == tracks[1].id && $0.held && !$0.returned }
         }
         XCTAssertEqual(heldMix.starts.compactMap(\.item), Array(tracks.prefix(2)).map(\.id))
-        tapRadioControl(minimize, in: app)
+        tapAlbumControl(minimize, in: app)
         XCTAssertTrue(reopen.waitForExistence(timeout: 8), app.debugDescription)
         _ = try await state("release-mix")
         let stale = try await waitForStock("The old full-screen recommendation can return after minimizing.") {
@@ -3984,7 +4158,7 @@ final class JellyfinAlbumAccessoryUITests: XCTestCase {
         }
         XCTAssertFalse(stale.reads.contains { $0.item == radio.id })
         XCTAssertFalse(stale.starts.contains { $0.item == radio.id })
-        tapRadioControl(reopen, in: app)
+        tapAlbumControl(reopen, in: app)
         assertRepeat("Off")
         _ = try await waitForStock("The mounted same album verifies the exact newly recommended song.") {
             $0.reads.contains { $0.item == radio.id && $0.authorized && $0.status == 200 }
@@ -3996,7 +4170,7 @@ final class JellyfinAlbumAccessoryUITests: XCTestCase {
         XCTAssertNotEqual(radioRow.label, tracks[2].title)
         closeQueue()
 
-        tapRadioControl(next, in: app)
+        tapAlbumControl(next, in: app)
         _ = try await starts(3, tracks[2].id)
         let fourth = try await starts(4, tracks[3].id)
         let predecessor = try XCTUnwrap(fourth.starts.last?.session)
@@ -4026,14 +4200,14 @@ final class JellyfinAlbumAccessoryUITests: XCTestCase {
         let radioStart = try XCTUnwrap(audible.events.firstIndex { $0.session == radioSession && $0.path == "/Sessions/Playing" })
         XCTAssertLessThan(predecessorStop, radioStart)
         XCTAssertEqual(audible.events[predecessorStop].status, 204)
-        tapRadioControl(close, in: app)
+        tapAlbumControl(close, in: app)
         let closed = try await waitForStock("Close stops the exact adopted radio session once.") {
             $0.stops.contains { $0.session == radioSession && $0.status == 204 }
         }
 
-        tapRadioControl(startAlbum, in: app)
+        tapAlbumControl(startAlbum, in: app)
         _ = try await starts(6, tracks[0].id)
-        tapRadioControl(next, in: app)
+        tapAlbumControl(next, in: app)
         _ = try await starts(7, tracks[1].id)
         _ = try await waitForStock("The newly mounted second album track loads a new recommendation without another gesture.") {
             $0.mixes.dropFirst(closed.mixes.count).contains {
@@ -4044,7 +4218,7 @@ final class JellyfinAlbumAccessoryUITests: XCTestCase {
         XCTAssertTrue(radioRow.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(restrictedRow.exists)
         closeQueue()
-        tapRadioControl(next, in: app)
+        tapAlbumControl(next, in: app)
         _ = try await starts(8, tracks[2].id)
         let secondLast = try await starts(9, tracks[3].id)
         let refused = try XCTUnwrap(secondLast.starts.last?.session)
@@ -4065,13 +4239,13 @@ final class JellyfinAlbumAccessoryUITests: XCTestCase {
         XCTAssertFalse(final.reads.contains { $0.item == initial.restricted })
         XCTAssertTrue(final.unexpectedWrites.isEmpty)
         _ = try await state("allow")
-        tapRadioControl(unavailable.buttons["Close Player"], in: app)
+        tapAlbumControl(unavailable.buttons["Close Player"], in: app)
         XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
         let dismissed = try await state()
         XCTAssertEqual(dismissed.stops.filter { $0.session == refused }.count, 1)
     }
 
-    private func tapRadioControl(_ element: XCUIElement, in app: XCUIApplication,
+    private func tapAlbumControl(_ element: XCUIElement, in app: XCUIApplication,
                                  file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(element.waitForExistence(timeout: 12), app.debugDescription, file: file, line: line)
         let frame = element.frame

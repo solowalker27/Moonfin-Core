@@ -194,8 +194,8 @@ struct NativePlayerView: View {
     }
 
     private var allowsReplayAfterCompletion: Bool {
-        (!session.finishedExactTVAlbumEncoder || allowsFinishedTVEncodedAlbumReplay)
-            && (!session.finishedExactJellyfinMusicDirectPlay || (albumRepeat?.wrappedValue ?? .off) == .off)
+        holdsTrackAfterSleep || ((!session.finishedExactTVAlbumEncoder || allowsFinishedTVEncodedAlbumReplay)
+            && (!session.finishedExactJellyfinMusicDirectPlay || (albumRepeat?.wrappedValue ?? .off) == .off))
     }
 
     private var usesNativeAudiobookChapterList: Bool {
@@ -455,6 +455,8 @@ struct NativePlayerView: View {
     let albumBrowsingPlaybackID: UUID?
     let onOpenMusicLyrics: (() -> Void)?
     let albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>?
+    let albumSleepTimer: Binding<MusicSleepTimer.Option>?
+    let holdsTrackAfterSleep: Bool
     let allowsFinishedTVEncodedAlbumReplay: Bool
     let albumTransport: AlbumTransport?
 
@@ -518,6 +520,8 @@ struct NativePlayerView: View {
         albumBrowsingPlaybackID: UUID? = nil,
         onOpenMusicLyrics: (() -> Void)? = nil,
         albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>? = nil,
+        albumSleepTimer: Binding<MusicSleepTimer.Option>? = nil,
+        holdsTrackAfterSleep: Bool = false,
         allowsFinishedTVEncodedAlbumReplay: Bool = false,
         albumTransport: AlbumTransport? = nil
     ) {
@@ -588,6 +592,8 @@ struct NativePlayerView: View {
         self.albumBrowsingPlaybackID = albumBrowsingPlaybackID
         self.onOpenMusicLyrics = onOpenMusicLyrics
         self.albumRepeat = albumRepeat
+        self.albumSleepTimer = albumSleepTimer
+        self.holdsTrackAfterSleep = holdsTrackAfterSleep
         self.allowsFinishedTVEncodedAlbumReplay = allowsFinishedTVEncodedAlbumReplay
         self.albumTransport = albumTransport
     }
@@ -1301,6 +1307,7 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.speed")
                 }
                 musicPlaybackSpeedMenu
+                musicSleepTimerMenu
                 if offersVideoFit, !session.isLoading, !session.isFinished, session.prompt == nil {
                     videoFitMenu
                 }
@@ -3311,6 +3318,23 @@ struct NativePlayerView: View {
         usesPictureInPictureSurface && PlaybackVideoFit.isAvailable(
             isAudio: session.request.isAudio, isLive: session.request.isLive, synchronized: synchronized
         )
+    }
+
+    @ViewBuilder private var musicSleepTimerMenu: some View {
+        if offersIPhoneExactMusicControls, let albumSleepTimer, !session.isFinished {
+            Menu {
+                Picker("Sleep timer", selection: albumSleepTimer) {
+                    ForEach(MusicSleepTimer.Option.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Label("Sleep timer", systemImage: albumSleepTimer.wrappedValue == .off ? "moon" : "moon.fill")
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+            .accessibilityIdentifier("playback.music.sleepTimer")
+            .accessibilityValue(Text(albumSleepTimer.wrappedValue.title))
+        }
     }
 
     @ViewBuilder private var musicPlaybackSpeedMenu: some View {

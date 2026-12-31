@@ -3,6 +3,57 @@ import XCTest
 @testable import MoonfinNative
 
 final class PlaybackQueueTests: XCTestCase {
+    func testMusicSleepTimerUsesExactWallClockDeadlinesForAllDurationChoices() throws {
+        let initial = ContinuousClock.now
+        let presentation = UUID()
+        let previous = UUID()
+        let successor = UUID()
+        for (option, seconds): (MusicSleepTimer.Option, Int) in [(.minutes15, 900), (.minutes30, 1_800), (.minutes60, 3_600)] {
+            var timer = MusicSleepTimer()
+            timer.select(option, presentationID: presentation, playbackID: previous, now: initial)
+            let arm = try XCTUnwrap(timer.arm)
+            let deadline = initial + .seconds(seconds)
+            XCTAssertEqual(arm.deadline, deadline)
+            timer.playbackChanged(to: successor)
+            XCTAssertEqual(timer.arm, arm, "An elapsed-time timer follows this album's ordinary track changes.")
+            XCTAssertFalse(timer.didFinish(successor, presentationID: presentation, now: deadline - .milliseconds(1)))
+            XCTAssertFalse(timer.expire(arm, presentationID: presentation, now: deadline - .milliseconds(1)))
+            XCTAssertFalse(timer.expire(arm, presentationID: UUID(), now: deadline))
+            XCTAssertTrue(timer.expire(arm, presentationID: presentation, now: deadline))
+            XCTAssertNil(timer.arm)
+            XCTAssertFalse(timer.expire(arm, presentationID: presentation, now: deadline))
+        }
+    }
+
+    func testMusicSleepTimerCancelsAndBindsTrackEndToOneOccurrence() throws {
+        let initial = ContinuousClock.now
+        let presentation = UUID()
+        let original = UUID()
+        let successor = UUID()
+        var timer = MusicSleepTimer()
+        timer.select(.minutes15, presentationID: presentation, playbackID: original, now: initial)
+        let stale = try XCTUnwrap(timer.arm)
+        timer.select(.minutes15, presentationID: presentation, playbackID: original, now: initial)
+        let replaced = try XCTUnwrap(timer.arm)
+        XCTAssertNotEqual(stale, replaced)
+        XCTAssertFalse(timer.expire(stale, presentationID: presentation, now: initial + .seconds(900)))
+        timer.select(.off, presentationID: presentation, playbackID: original, now: initial)
+        XCTAssertNil(timer.arm)
+        XCTAssertFalse(timer.expire(replaced, presentationID: presentation, now: initial + .seconds(900)))
+
+        timer.select(.endOfTrack, presentationID: presentation, playbackID: original, now: initial)
+        XCTAssertNil(timer.arm?.deadline)
+        XCTAssertFalse(timer.didFinish(successor, presentationID: presentation, now: initial))
+        XCTAssertFalse(timer.didFinish(original, presentationID: UUID(), now: initial))
+        XCTAssertTrue(timer.didFinish(original, presentationID: presentation, now: initial))
+        XCTAssertNil(timer.arm)
+
+        timer.select(.endOfTrack, presentationID: presentation, playbackID: original, now: initial)
+        timer.playbackChanged(to: successor)
+        XCTAssertNil(timer.arm)
+        XCTAssertFalse(timer.didFinish(successor, presentationID: presentation, now: initial + .seconds(600)))
+    }
+
     // test/util/season_queue_context_test.dart
     func testSeasonQueuesSortRegularEpisodesAndKeepInlinedSpecialsInAirOrder() throws {
         let first = episode("s1e1", number: 1)

@@ -322,7 +322,7 @@ final class NativePlayerSession {
     }
 
     #if os(iOS)
-    var offersAlbumRadioSeed: Bool {
+    var hasInstalledChapterlessJellyfinAlbumStream: Bool {
         guard hasCanonicalAlbumNavigation, navigation.chapters.isEmpty, let stream,
               player.currentItem != nil, !player.isExternalPlaybackActive else { return false }
         return isExactJellyfinMusicDirectStream(stream)

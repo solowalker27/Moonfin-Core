@@ -1,5 +1,86 @@
 import Foundation
 
+struct MusicSleepTimer {
+    enum Option: Int, CaseIterable, Identifiable {
+        case off = 0
+        case minutes15 = 15
+        case minutes30 = 30
+        case minutes60 = 60
+        case endOfTrack = -1
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .off: String(localized: "Off")
+            case .endOfTrack: String(localized: "End of track")
+            case .minutes15, .minutes30, .minutes60:
+                Duration.seconds(rawValue * 60).formatted(.units(allowed: [.minutes], width: .abbreviated))
+            }
+        }
+    }
+
+    struct Arm: Equatable {
+        enum Target: Equatable {
+            case wallClock(ContinuousClock.Instant)
+            case trackEnd(UUID)
+        }
+
+        let id = UUID()
+        let option: Option
+        let presentationID: UUID
+        let target: Target
+
+        var deadline: ContinuousClock.Instant? {
+            guard case let .wallClock(instant) = target else { return nil }
+            return instant
+        }
+    }
+
+    private(set) var arm: Arm?
+
+    mutating func select(_ option: Option, presentationID: UUID, playbackID: UUID, now: ContinuousClock.Instant) {
+        switch option {
+        case .off:
+            cancel()
+        case .endOfTrack:
+            arm = Arm(option: option, presentationID: presentationID, target: .trackEnd(playbackID))
+        case .minutes15, .minutes30, .minutes60:
+            let due = now + .seconds(option.rawValue * 60)
+            arm = Arm(option: option, presentationID: presentationID, target: .wallClock(due))
+        }
+    }
+
+    mutating func expire(_ expected: Arm, presentationID: UUID, now: ContinuousClock.Instant) -> Bool {
+        guard arm == expected, expected.presentationID == presentationID, let deadline = expected.deadline,
+              now >= deadline else { return false }
+        cancel()
+        return true
+    }
+
+    mutating func didFinish(_ playbackID: UUID, presentationID: UUID, now: ContinuousClock.Instant) -> Bool {
+        guard let arm, arm.presentationID == presentationID else { return false }
+        switch arm.target {
+        case let .trackEnd(expected) where expected == playbackID:
+            cancel()
+            return true
+        case .wallClock:
+            return expire(arm, presentationID: presentationID, now: now)
+        default:
+            return false
+        }
+    }
+
+    mutating func playbackChanged(to playbackID: UUID) {
+        guard let arm, case let .trackEnd(expected) = arm.target, expected != playbackID else { return }
+        cancel()
+    }
+
+    mutating func cancel() {
+        arm = nil
+    }
+}
+
 struct PlaybackNextUpTimeout: RawRepresentable, Hashable, Identifiable {
     static let storageKey = "playback.nextUpTimeout"
     static let off = Self(seconds: 0)

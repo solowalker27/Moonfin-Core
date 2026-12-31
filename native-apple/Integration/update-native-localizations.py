@@ -447,6 +447,13 @@ NATIVE_TRANSLATIONS = {
         "es": "La combinación guardada de próximos estrenos es distinta. Revísala de nuevo.",
         "fr": "La fusion enregistrée des prochaines sorties diffère. Vérifiez-la à nouveau.",
     },
+    "End of track": {
+        "de": "Am Titelende",
+        "es": "Al terminar la pista",
+        "fr": "À la fin du morceau",
+        "it": "Alla fine del brano",
+        "ja": "曲の終了時",
+    },
     "Play Queue from Server": {
         "de": "Warteschlange vom Server wiedergeben",
         "es": "Reproducir la cola desde el servidor",

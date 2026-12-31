@@ -24,6 +24,7 @@ VIEWER = "album-controls-viewer"
 TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockAlbumAccessoryShowsExactArtworkAndConfirmsNextAndStop"
 MANUAL_TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockIPhoneManuallyStepsTheExactOrdinaryAlbumOccurrences"
 REPEAT_TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockIPhoneRepeatsTheExactOrdinaryAlbumOccurrences"
+SLEEP_TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockIPhoneMusicSleepTimerHoldsOnlyTheExactFinishedTrack"
 
 
 def paint_stock_cover(admin, viewer, viewer_id, album, tracks):
@@ -91,7 +92,7 @@ class ControlsRelay(ACCESSORY["AlbumRelay"]):
             self.server.receipt["events"].append(dict(path=path, status=status, authorized=self.authorized(),
                 item=payload.get("ItemId"), session=payload.get("PlaySessionId"), ticks=payload.get("PositionTicks"),
                 paused=payload.get("IsPaused"), muted=payload.get("IsMuted"), volume=payload.get("VolumeLevel"),
-                method=payload.get("PlayMethod")))
+                method=payload.get("PlayMethod"), source=payload.get("MediaSourceId")))
 
     def observe_response(self, path, query, body, status):
         super().observe_response(path, query, body, status)
@@ -108,19 +109,31 @@ class ControlsRelay(ACCESSORY["AlbumRelay"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
-    parser.add_argument("--derived-data", type=Path, required=True)
+    build = parser.add_mutually_exclusive_group(required=True)
+    build.add_argument("--derived-data", type=Path)
+    build.add_argument("--xctestrun", type=Path, help="Use the already-signed focused iPhone build.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--manual", action="store_true")
     scenario.add_argument("--repeat", action="store_true")
+    scenario.add_argument("--sleep-timer", action="store_true")
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
-        selector = REPEAT_TEST if args.repeat else MANUAL_TEST if args.manual else TEST
-        durations = dict(first_track_duration=38, remaining_track_duration=16) if args.repeat else {}
+        selector = SLEEP_TEST if args.sleep_timer else REPEAT_TEST if args.repeat else MANUAL_TEST if args.manual else TEST
+        if args.sleep_timer:
+            durations = dict(first_track_duration=55, remaining_track_duration=38)
+        elif args.repeat:
+            durations = dict(first_track_duration=38, remaining_track_duration=16)
+        else:
+            durations = {}
+        ownership = {} if args.sleep_timer else None
         admin, address, viewer, viewer_id, password, _, _, _, album, tracks = ACCESSORY["ALBUM"]["stock"](
-            cleanup, VIEWER, **durations)
+            cleanup, VIEWER, resources=ownership, **durations)
+        if ownership and (owned := os.environ.get("MOONFIN_TEST_STOCK_RESOURCES")):
+            with Path(owned).open("a") as output:
+                output.write(json.dumps(ownership) + "\n")
         cover_tag = paint_stock_cover(admin, viewer, viewer_id, album, tracks)
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), ControlsRelay))
         relay.upstream = urlsplit(address)
@@ -148,14 +161,18 @@ def main():
         relay_url = f"http://127.0.0.1:{relay.server_port}"
         env = dict(os.environ, TEST_RUNNER_MOONFIN_ALBUM_CONTROLS_URL=relay_url,
                    TEST_RUNNER_MOONFIN_ALBUM_CONTROLS_PASSWORD=password,
-                   TEST_RUNNER_MOONFIN_ALBUM_CONTROLS_KEY=relay.fixture_key)
+                   TEST_RUNNER_MOONFIN_ALBUM_CONTROLS_KEY=relay.fixture_key,
+                   TEST_RUNNER_MOONFIN_ALBUM_SLEEP_TIMER="YES" if args.sleep_timer else "NO")
+        if args.xctestrun:
+            invocation = ["xcodebuild", "test-without-building", "-xctestrun", str(args.xctestrun.resolve())]
+        else:
+            invocation = ["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
+                          "-scheme", "MoonfinNative", "-derivedDataPath", str(args.derived_data.resolve()),
+                          "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO"]
         try:
-            status = subprocess.run([
-                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
-                "-derivedDataPath", str(args.derived_data.resolve()),
-                "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + selector,
+            status = subprocess.run(invocation + [
+                "-destination", "id=" + args.device, "-resultBundlePath", str(args.result_bundle.resolve()),
+                "-parallel-testing-enabled", "NO", "-jobs", "3", "-only-testing:" + selector,
             ], env=env).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")
