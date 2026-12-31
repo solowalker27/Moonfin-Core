@@ -1649,6 +1649,192 @@ final class OfflineDownloadEditionUITests: XCTestCase {
         _ = try await verifyOnline(after: closedEdited, source: alternateSource, minimumStart: 70_000_000)
     }
 
+    // test/offline/offline_media_segments_test.dart keeps exact video segments with a downloaded Original.
+    @MainActor
+    func testStockDownloadedOriginalPreservesAuthorizedMarkersWhenOffline() async throws {
+        struct Clip: Decodable {
+            let id: String
+            let title: String
+            let source: String
+            let runtime: Int64
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let kind: String
+                let item: String?
+                let source: String?
+                let status: Int?
+                let authorized: Bool?
+                let substituted: Bool?
+            }
+            struct Copy: Decodable {
+                let item: String
+                let source: String?
+                let runtime: Int64?
+                let exact: Bool
+                let bookmark: Int64?
+                let hasMarkers: Bool
+            }
+            let offline: Bool
+            let local: [Copy]
+            let transport: [Event]
+            let blockedPlayback: [Event]
+        }
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_OFFLINE_MARKERS_KEY"], let items = environment["MOONFIN_OFFLINE_MARKER_ITEMS"]
+        else { throw XCTSkip("Run the disposable stock Jellyfin offline marker fixture.") }
+        continueAfterFailure = false
+
+        func read(_ disconnect: Bool = false) async throws -> Receipt? {
+            let path = "fixture/offline-markers" + (disconnect ? "/disconnect" : "")
+            var request = URLRequest(url: url.appending(path: path))
+            request.httpMethod = disconnect ? "POST" : "GET"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (bytes, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, disconnect ? 204 : 200)
+            return disconnect ? nil : try JSONDecoder().decode(Receipt.self, from: bytes)
+        }
+        func waitForReceipt(_ description: String, seconds: Int = 24, matches: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            var receipt: Receipt
+            repeat {
+                let next = try await read()
+                receipt = try XCTUnwrap(next)
+                if matches(receipt) { return receipt }
+                try await Task.sleep(for: .milliseconds(160))
+            } while ContinuousClock.now < deadline
+            XCTFail(description)
+            return receipt
+        }
+
+        let clips = try JSONDecoder().decode([Clip].self, from: Data(items.utf8))
+        XCTAssertEqual(clips.count, 2)
+        let marked = clips[0]
+        let sibling = clips[1]
+        XCTAssertNotEqual(marked.id, sibling.id)
+        XCTAssertTrue(clips.allSatisfy { $0.id == $0.source && $0.runtime == 650_000_000 })
+        XCUIDevice.shared.orientation = .portrait
+        let app = try openEditionViewer(address: address, environment: environment,
+            additionalArguments: ["-siloMediaSegmentActions", "intro:askToSkip,commercial:skip,preview:askToSkip,outro:doNothing",
+                                  "-autoplayNextEpisode", "NO", "-applyEDL", "YES"])
+        defer { app.terminate() }
+
+        func downloadOriginal(_ clip: Clip, replacingSearch: Bool = false) {
+            if !replacingSearch { selectTab("Search", in: app) }
+            let search = app.searchFields.firstMatch
+            if replacingSearch {
+                tap(search.buttons["Clear text"].firstMatch, in: app)
+            } else {
+                tap(search, in: app)
+            }
+            search.typeText(clip.title)
+            tap(app.buttons["catalog.item." + clip.id].firstMatch, in: app)
+            let download = app.buttons["detail.download"].firstMatch
+            for _ in 0..<6 where !download.isHittable { app.swipeUp() }
+            tap(download, in: app)
+            tap(app.buttons["Original"].firstMatch, in: app)
+            let close = app.buttons["detail.quickLook.close"].firstMatch
+            tap(close.exists ? close : app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        }
+
+        downloadOriginal(marked)
+        _ = try await waitForReceipt("The marked Original and its authorized stock segment rows must be durable.", seconds: 36) {
+            $0.local.contains { $0.item == marked.id && $0.exact && $0.hasMarkers }
+        }
+        downloadOriginal(sibling, replacingSearch: true)
+        let saved = try await waitForReceipt("Replacing the sibling response must leave its downloaded Original usable.", seconds: 36) {
+            $0.local.contains { $0.item == sibling.id && $0.exact } &&
+                $0.transport.contains { $0.kind == "segments" && $0.item == sibling.id && $0.substituted == true }
+        }
+        XCTAssertEqual(saved.local.map(\.item).sorted(), clips.map(\.id).sorted())
+        XCTAssertTrue(saved.local.allSatisfy { $0.source == $0.item && $0.runtime == 650_000_000 })
+        XCTAssertEqual(saved.local.first { $0.item == sibling.id }?.hasMarkers, false)
+        let savedOriginal = try XCTUnwrap(saved.local.first { $0.item == marked.id })
+        XCTAssertEqual(savedOriginal.bookmark ?? 0, 0, "The first offline marker must load from an original-time zero start.")
+        XCTAssertEqual(Set(saved.transport.filter { $0.kind == "download" && ($0.status == 200 || $0.status == 206)
+            && $0.authorized == true }.compactMap(\.item)), Set(clips.map(\.id)))
+        XCTAssertTrue(saved.transport.contains { $0.kind == "segments" && $0.item == marked.id && $0.authorized == true && $0.status == 200 })
+        XCTAssertTrue(saved.transport.contains { $0.kind == "segments" && $0.item == sibling.id && $0.authorized == true && $0.substituted == true })
+
+        let closeSearch = app.navigationBars.buttons["Close"].firstMatch
+        if closeSearch.isHittable { closeSearch.tap() }
+        selectTab("Downloads", in: app)
+        let first = app.buttons["downloads.item." + marked.id].firstMatch
+        let other = app.buttons["downloads.item." + sibling.id].firstMatch
+        if !first.isHittable {
+            let series = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "downloads.series.")).firstMatch
+            tap(series, in: app)
+        }
+        XCTAssertTrue(first.waitForExistence(timeout: 8) && other.exists, app.debugDescription)
+        _ = try await read(true)
+
+        typealias Pixel = (red: UInt8, green: UInt8, blue: UInt8)
+        func picture() throws -> Pixel {
+            let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+            let width = 100, height = 160
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+                let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: info) else { return false }
+                context.interpolationQuality = .none
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            XCTAssertTrue(drawn)
+            let offset = (height * 46 / 100 * width + width / 8) * 4
+            return (pixels[offset], pixels[offset + 1], pixels[offset + 2])
+        }
+        func verifyPicture(_ thought: String, within seconds: Int, matches: (Pixel) -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            repeat {
+                if matches(try picture()) { return }
+                try await Task.sleep(for: .milliseconds(180))
+            } while ContinuousClock.now < deadline
+            XCTFail(thought)
+        }
+
+        tap(first, in: app)
+        let skipIntro = app.buttons["playback.marker.intro"].firstMatch
+        XCTAssertTrue(skipIntro.waitForExistence(timeout: 8), app.debugDescription)
+        try await verifyPicture("The offline Intro must show its authored red source frame.", within: 3) {
+            $0.red > 180 && $0.green < 55 && $0.blue < 55
+        }
+        tap(skipIntro, in: app)
+        let afterAsk = ContinuousClock.now
+        try await verifyPicture("Ask lands in the authored blue story at second 12.", within: 6) {
+            $0.red < 55 && $0.green < 55 && $0.blue > 180
+        }
+        XCTAssertTrue(skipIntro.waitForNonExistence(timeout: 3), app.debugDescription)
+        try await verifyPicture("Automatic Commercial reaches the green story before the unskipped original could.", within: 15) {
+            $0.red < 55 && $0.green > 180 && $0.blue < 55
+        }
+        XCTAssertLessThan(ContinuousClock.now - afterAsk, .seconds(20))
+        tap(app.revealPlayerCloseControl(), in: app)
+        XCTAssertTrue(first.waitForExistence(timeout: 8), app.debugDescription)
+        let closed = try await waitForReceipt("The original-clock bookmark is saved without reopening the server.") {
+            ($0.local.first { $0.item == marked.id }?.bookmark ?? 0) >= 380_000_000
+        }
+        XCTAssertTrue(closed.offline)
+
+        tap(other, in: app)
+        try await verifyPicture("The sibling still plays its own unmarked purple Original.", within: 6) {
+            $0.red > 180 && $0.green < 55 && $0.blue > 180
+        }
+        XCTAssertFalse(skipIntro.exists, "A same-runtime sibling must never adopt the original's marker.")
+        XCTAssertFalse(app.buttons["Skip Commercial"].exists)
+        tap(app.revealPlayerCloseControl(), in: app)
+        XCTAssertTrue(other.waitForExistence(timeout: 8), app.debugDescription)
+        let final = try await waitForReceipt("Both exact Originals remain available offline.") { $0.offline && $0.local.count == 2 }
+        XCTAssertTrue(final.local.allSatisfy(\.exact))
+        XCTAssertTrue(final.blockedPlayback.isEmpty, "The player must never ask the server for missing offline markers or streaming.")
+        XCTAssertFalse(final.transport.contains { ["start", "negotiate", "media", "stop", "bookmark"].contains($0.kind) })
+        XCTAssertEqual(final.transport.filter { $0.kind == "segments" }.count, saved.transport.filter { $0.kind == "segments" }.count)
+    }
+
+
     @MainActor
     func testSelectingAlternateOriginalDownloadsAndOpensItOffline() throws {
         let environment = ProcessInfo.processInfo.environment

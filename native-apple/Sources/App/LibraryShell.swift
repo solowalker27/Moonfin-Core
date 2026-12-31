@@ -319,6 +319,12 @@ struct MoonfinLibraryShell: View {
                 guard !captionRepairTargets.isEmpty, let session else { return }
                 await downloads.restoreOfflineSubtitles(session: session)
             }
+            .task(id: offlineMarkerRefresh) {
+                guard let scope = offlineMarkerRefresh, let session else { return }
+                await downloads.restoreJellyfinOfflineMarkers(session: session) {
+                    accounts.active == session && offlineMarkerRefresh == scope
+                }
+            }
             .alert("Downloads", isPresented: Binding(
                 get: { downloads.error != nil },
                 set: { if !$0 { downloads.error = nil } }
@@ -2175,6 +2181,22 @@ struct MoonfinLibraryShell: View {
             || !downloads.transferIDs(for: accountID).isEmpty
     }
 
+    private struct OfflineMarkerRefresh: Equatable {
+        let revision: UUID
+        let files: [String]
+    }
+
+    private var offlineMarkerRefresh: OfflineMarkerRefresh? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, scenePhase == .active,
+              kidsModePolicy.allows(.downloads), let session, session.kind == .jellyfin,
+              accounts.active == session else { return nil }
+        let files = downloads.items(for: session.accountID).compactMap {
+            JellyfinOfflineMarkers.Identity($0, owner: session, folder: downloads.folder)?.fileName
+        }
+        guard !files.isEmpty else { return nil }
+        return .init(revision: accounts.activeProfileRevision, files: files.sorted())
+    }
+
     private var captionRepairTargets: [String] {
         guard scenePhase == .active, kidsModePolicy.allows(.downloads) else { return [] }
         return downloads.items(for: accountID).map(\.fileName)
@@ -2342,7 +2364,15 @@ struct MoonfinLibraryShell: View {
         var item = item
         let edition = OfflineDownloadEdition(item: item)
         let downloadFileItemID = quality == .original ? edition.fileItemID : nil
-        if quality == .original { item.preferredMediaSourceID = edition.mediaSourceID }
+        if quality == .original {
+            item.preferredMediaSourceID = edition.mediaSourceID
+            if UIDevice.current.userInterfaceIdiom == .phone, session?.kind == .jellyfin,
+               item.type == "Episode", item.preferredMediaSourceID == nil,
+               item.mediaSources?.count == 1, let source = item.mediaSources?.first,
+               source.id.caseInsensitiveCompare(item.id) == .orderedSame, source.container?.lowercased() == "mp4" {
+                item.preferredMediaSourceID = source.id
+            }
+        }
         do {
             let request: URLRequest
             if demo, let url = Bundle.main.url(forResource: "Demo", withExtension: "mp4") {
@@ -2459,6 +2489,12 @@ struct MoonfinLibraryShell: View {
         request.offlineChapters = item.chapters ?? []
         if let owner = session, accounts.active == owner, UIDevice.current.userInterfaceIdiom == .phone,
            !kidsModePolicy.enabled {
+            if let markers = item.jellyfinOfflineMarkers,
+               markers.identity == JellyfinOfflineMarkers.Identity(item, owner: owner, folder: downloads.folder) {
+                request.jellyfinOfflineMarkers = markers
+                request.mediaSourceID = markers.identity.sourceID
+                request.supportsMediaSegments = true
+            }
             let revision = accounts.activeProfileRevision
             let access = DownloadedJellyfinSecondarySubtitles(item, owner: owner, folder: downloads.folder) { [accounts, downloads] in
                 guard accounts.active == owner, accounts.activeProfileRevision == revision else { return nil }

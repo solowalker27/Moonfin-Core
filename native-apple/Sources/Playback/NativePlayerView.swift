@@ -3653,7 +3653,8 @@ struct NativePlayerView: View {
 
     private var usesIPhoneJellyfinMarkerOffer: Bool {
         UIDevice.current.userInterfaceIdiom == .phone && session.request.serverKind == .jellyfin
-            && session.request.serverURL != nil && session.request.localURL == nil
+            && (session.request.jellyfinOfflineMarkers != nil
+                || (session.request.serverURL != nil && session.request.localURL == nil))
             && !session.request.isAudio && !session.request.isLive
     }
 

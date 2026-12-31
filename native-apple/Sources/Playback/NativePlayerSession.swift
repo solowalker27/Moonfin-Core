@@ -1237,7 +1237,8 @@ final class NativePlayerSession {
         guard player.currentItem != nil else { return false }
         let quietlySeeks: Bool
         #if os(iOS)
-        if fencesMarkerPrompts, request.isEpisode, supportsJellyfinAdditionalMarkers, let item = player.currentItem {
+        if fencesMarkerPrompts, request.isEpisode || request.jellyfinOfflineMarkers != nil,
+           supportsJellyfinAdditionalMarkers, let item = player.currentItem {
             markerSeekFence = (ObjectIdentifier(item), ContinuousClock.now + Self.markerSeekQuietInterval)
             marker = nil
             nextUpWindow = .outside
@@ -5196,6 +5197,7 @@ final class NativePlayerSession {
 
     private var supportsJellyfinAdditionalMarkers: Bool {
         #if os(iOS)
+        if request.jellyfinOfflineMarkers != nil { return !player.isExternalPlaybackActive }
         guard UIDevice.current.userInterfaceIdiom == .phone, request.serverKind == .jellyfin,
               request.isMovie || request.isEpisode, request.localURL == nil, request.activeRecording == nil,
               !request.authorization.isEmpty, let origin = request.serverURL, let stream,
@@ -5217,7 +5219,22 @@ final class NativePlayerSession {
     }
 
     private func loadMarkers(attempt: Int) {
-        guard allowsMarkers, request.serverKind != .emby, let server else { return }
+        guard allowsMarkers else { return }
+        #if os(iOS)
+        if let markers = request.jellyfinOfflineMarkers, let item = player.currentItem,
+           let asset = item.asset as? AVURLAsset, asset.url.standardizedFileURL == request.localURL?.standardizedFileURL {
+            markerTask?.cancel()
+            markerTask = Task {
+                guard let duration = try? await asset.load(.duration), !Task.isCancelled,
+                      generation == attempt, player.currentItem === item, !player.isExternalPlaybackActive,
+                      markers.matches(request, duration: duration.seconds) else { return }
+                segments = markers.segments
+                timeChanged()
+            }
+            return
+        }
+        #endif
+        guard request.serverKind != .emby, let server else { return }
         let includesIntroAndCredits = enablesIntroOrCredits
         let includesAdditionalMarkers = supportsJellyfinAdditionalMarkers && PlaybackMarkerKind.allCases.contains {
             !$0.isIntroOrCredits && markerPreferences[$0] != .disabled

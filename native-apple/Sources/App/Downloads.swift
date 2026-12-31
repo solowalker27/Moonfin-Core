@@ -55,6 +55,9 @@ struct DownloadedMedia: Codable, Identifiable {
     var offlineCaptions: [OfflineSubtitleRecord]? = nil
     var quality: OfflineDownloadQuality? = nil
     var chapters: [PlaybackChapter]? = nil
+    #if os(iOS)
+    var jellyfinOfflineMarkers: JellyfinOfflineMarkers? = nil
+    #endif
     var presentationMetadata: DownloadPresentationMetadata? = nil
     var automaticKind: AutomaticDownloadKind? = nil
     var recoveredTerminalNotice: Bool? = nil
@@ -994,6 +997,23 @@ final class DownloadLibrary {
             self.error = error.localizedDescription
         }
     }
+
+    #if os(iOS)
+    func restoreJellyfinOfflineMarkers(session: ServerSession, whileCurrent: () -> Bool) async {
+        for item in items(for: session.accountID) {
+            guard whileCurrent(), !Task.isCancelled else { return }
+            guard let identity = JellyfinOfflineMarkers.Identity(item, owner: session, folder: folder),
+                  item.jellyfinOfflineMarkers?.identity != identity,
+                  let markers = try? await identity.fetch(from: session) else { continue }
+            guard whileCurrent(), !Task.isCancelled else { return }
+            guard let index = currentDownload(matching: item),
+                  JellyfinOfflineMarkers.Identity(items[index], owner: session, folder: folder) == identity else { continue }
+            var updated = items
+            updated[index].jellyfinOfflineMarkers = markers
+            try? setItems(updated)
+        }
+    }
+    #endif
 
     func offlineSubtitles(for item: DownloadedMedia) -> [PlaybackSubtitleTrack] {
         (item.offlineCaptions ?? []).compactMap { $0.track(in: folder, beside: item) }.sorted { $0.id < $1.id }

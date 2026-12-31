@@ -30,6 +30,7 @@ struct PlaybackRequest: Identifiable {
     var iPhoneAlbumArtworkURL: URL?
     var iPhoneAlbumTrackArtist: String?
     var downloadedJellyfinSecondarySubtitles: DownloadedJellyfinSecondarySubtitles?
+    var jellyfinOfflineMarkers: JellyfinOfflineMarkers?
     #endif
     #if os(iOS) || os(tvOS)
     var catalogFavorite: Bool?

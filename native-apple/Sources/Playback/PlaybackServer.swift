@@ -115,7 +115,7 @@ struct PlaybackServer {
         }
     }
 
-    struct Segment: Decodable, Hashable {
+    struct Segment: Codable, Hashable {
         let type: String
         let startTicks: Int64
         let endTicks: Int64
