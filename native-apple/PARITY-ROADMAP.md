@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**178 of 210 work packages complete. 32 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**179 of 210 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 46 | 1 | 3 | 2 |
-| iPhone and shared catalog | 53 | 1 | 3 | 1 |
+| iPhone and shared catalog | 54 | 0 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
 | Apple TV | 46 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **178** | **3** | **19** | **10** |
+| **Total** | **179** | **2** | **19** | **10** |
 
-**Active work** covers iPhone Series and Season bulk downloads, Mobile Home release-row visibility, and Apple TV Home card controls.
+**Active work** covers iPhone Series and Season bulk downloads and Apple TV Home card controls. Remaining ordinary Calendar and Discover actions are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -140,7 +140,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Upcoming Releases Merge** | iPhone gates new merge selection on both Home rows and reviews exact Mobile merge transfers while preserving the viewer’s row choices. |
 | Complete | **Per-viewer Calendar layout and scope** | iPhone Jellyfin keeps Calendar and shared Home view settings per viewer, offers deliberate legacy adoption and transfers supported Mobile values through Moonbase. |
 | Complete | **Featured Countdown reminders** | iPhone Countdown can schedule or remove an exact eligible featured Movie or Episode reminder and verifies the viewer’s result. |
-| In progress | **Mobile Home release-row visibility** | Verify and transfer the viewer’s exact Radarr and Sonarr Home row switches while respecting the owned Mobile layout. |
+| Complete | **Mobile Home release-row visibility** | iPhone imports and reviews the viewer’s exact Radarr and Sonarr Home switches, respecting owned Mobile layout and preserving the related Calendar sources. |
 | Planned | **Discover and Calendar expansion** | Finish remaining provider-specific Calendar options and supported deep links. |
 | Complete | **Watch Together reconnect after a missed seek** | An eligible iPhone Jellyfin guest waits for the confirmed queue, parks the same paused Direct Play item at the shared source time, then reports Ready. |
 | Complete | **Watch Together reconnect after an occurrence change** | A paused iPhone Jellyfin guest resumes the exact authorized Direct Play movie after the predecessor Stop is accepted. A refusal or later group Stop blocks the handoff. |
@@ -337,7 +337,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering. iPhone Discover genre filters retain the selected genre across supported types.
 - Configured Discover shelves on iPhone and Apple TV continue in place and preserve loaded cards in See All.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
-- iPhone and iPad Agenda offer inline reminders, and iPhone Countdown offers them for the eligible featured release. iPhone imports and publishes supported Moonbase Mobile Calendar filters, appearance, actions and Upcoming Releases settings including eligible Home row merge and viewer-specific layout and scope. Countdown opens eligible exact Movies and local parent Series.
+- iPhone and iPad Agenda offer inline reminders, and iPhone Countdown offers them for the eligible featured release. iPhone imports and publishes supported Moonbase Mobile Calendar filters, appearance, actions and Upcoming Releases settings including exact Home row visibility, eligible merge and viewer-specific layout and scope. Countdown opens eligible exact Movies and local parent Series.
 - Apple TV Calendar keeps authorized library filters across Agenda, Countdown and Month. Agenda offers Go to Series with exact authorization and Siri return focus.
 
 ### Music and shared playback
