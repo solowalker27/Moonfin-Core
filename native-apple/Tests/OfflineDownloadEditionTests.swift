@@ -51,7 +51,33 @@ final class OfflineDownloadEditionTests: XCTestCase {
         let saved = try XCTUnwrap(library.items(for: session.accountID).first { $0.itemID == current })
         let sidecar = try XCTUnwrap(library.offlineSubtitles(for: saved).first { $0.id == caption }?.localFile)
         let cues = try PlaybackSubtitleCues.readable(Data(contentsOf: sidecar))
-        XCTAssertEqual(cues.text(at: 13), "Caption for \(saved.title)")
+        if environment["MOONFIN_EDITION_OFFLINE_SECONDARY"] != nil {
+            let source = try await server.item(current)
+            let expected = try XCTUnwrap(source.mediaSources?.first?.subtitleStreams?.tracks)
+            let cached = library.offlineSubtitles(for: saved)
+            XCTAssertEqual(cached.count, 3)
+            XCTAssertEqual(Set(cached.map(\.id)), Set(expected.map(\.id)))
+            XCTAssertTrue(cached.allSatisfy { $0.localFile?.isFileURL == true })
+            for track in expected {
+                let local = try XCTUnwrap(cached.first { $0.id == track.id })
+                XCTAssertEqual(local.secondaryRestoreMetadata, track.secondaryRestoreMetadata)
+                XCTAssertNotNil(local.secondaryRestoreMetadata)
+            }
+            let decoy = try XCTUnwrap(library.items(for: session.accountID).first { $0.itemID == sibling })
+            let siblingSource = try await server.item(sibling)
+            let decoyTracks = try XCTUnwrap(siblingSource.mediaSources?.first?.subtitleStreams?.tracks)
+            let decoyCaches = library.offlineSubtitles(for: decoy)
+            let sameIndexFrench = try XCTUnwrap(decoyCaches.first { $0.id == caption })
+            XCTAssertEqual(sameIndexFrench.secondaryRestoreMetadata, cached.first { $0.id == caption }?.secondaryRestoreMetadata)
+            let authoredSpanish = try XCTUnwrap(decoyTracks.first { $0.sourceLanguage == "spa" })
+            let legacy = try XCTUnwrap(decoyCaches.first { $0.id == authoredSpanish.id })
+            XCTAssertNil(legacy.secondaryRestoreMetadata, "The redirected sidecar can only be used manually.")
+            let legacyFile = try XCTUnwrap(legacy.localFile)
+            XCTAssertEqual(try PlaybackSubtitleCues.readable(Data(contentsOf: legacyFile)).text(at: 13), "Spanish for \(decoy.title)")
+            XCTAssertEqual(cues.text(at: 13), "French for \(saved.title)")
+        } else {
+            XCTAssertEqual(cues.text(at: 13), "Caption for \(saved.title)")
+        }
         library.savePosition(130_000_000, for: saved)
         XCTAssertEqual(library.items(for: session.accountID).first { $0.itemID == current }?.resumeTicks, 130_000_000)
     }

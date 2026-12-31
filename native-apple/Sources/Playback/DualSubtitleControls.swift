@@ -737,6 +737,7 @@ struct NativeSubtitleOverlay: View {
     var secondarySpacing: Double? = nil
     var usesJellyfinIPhoneTextLayout = false
     var textEffects: CaptionTextEffects?
+    var minimumIndependentSubtitleInset: CGFloat = 0
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
 
     var body: some View {
@@ -754,10 +755,11 @@ struct NativeSubtitleOverlay: View {
                     #endif
                     if let secondary = session.secondarySubtitlePresentation, usesIndependentPosition {
                         // Native and image captions have their own positioning.
+                        let offset = geometry.size.height * JellyfinSecondaryCaptionSpacing.rendered(
+                            secondarySpacing ?? appearance.separation
+                        )
                         secondaryText(secondary, appearance: appearance, scale: scale)
-                            .padding(.top, 68 + geometry.size.height * JellyfinSecondaryCaptionSpacing.rendered(
-                                secondarySpacing ?? appearance.separation
-                            ))
+                            .padding(.top, max(68 + offset, minimumIndependentSubtitleInset))
                             .padding(.horizontal)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     } else {

@@ -915,8 +915,11 @@ struct QueuePlayerView: View {
                   restoredNextUpPrimarySubtitle(carrying: nil) == nil, restoredNextUpAudio() == nil else { return false }
             return successor.resumeTicks == 0 && downloadedEpisodeQueue?.hasCopy(successor) == true
         }, authorizesJellyfinSecondaryChoice: {
-            queue.playbackID == playbackID && !isClosing && !kidsModePolicy.enabled && authorizesAutomation()
-                && episodeBrowserProfile.map(request.matchesServerSession) == true
+            guard queue.playbackID == playbackID, !isClosing, !kidsModePolicy.enabled, authorizesAutomation() else { return false }
+            #if os(iOS)
+            if request.localURL != nil { return request.downloadedJellyfinSecondarySubtitles != nil }
+            #endif
+            return episodeBrowserProfile.map(request.matchesServerSession) == true
         }, isPresentingNextUp: displayedNextUp != nil || displayedUpcomingEpisode != nil,
            allowsCreditsNextUp: allowsCreditsNextUp, dismissedNextUpPreview: dismissedPreview, onPosition: { ticks in
             guard request.cinemaPreroll == nil, authorizesAutomation() else { return }

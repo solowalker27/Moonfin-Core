@@ -29,6 +29,7 @@ struct PlaybackRequest: Identifiable {
     var iPhoneEpisodeAllowsHLSAudio = false
     var iPhoneAlbumArtworkURL: URL?
     var iPhoneAlbumTrackArtist: String?
+    var downloadedJellyfinSecondarySubtitles: DownloadedJellyfinSecondarySubtitles?
     #endif
     #if os(iOS) || os(tvOS)
     var catalogFavorite: Bool?

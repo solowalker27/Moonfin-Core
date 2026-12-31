@@ -674,6 +674,13 @@ struct NativePlayerView: View {
             for: accountID, legacy: SecondarySubtitleAppearance(data: legacySecondarySubtitleAppearance).separation
         )
     }
+    private func iPhoneSubtitleOverlay(minimumIndependentInset: CGFloat = 0) -> NativeSubtitleOverlay {
+        NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
+                              secondaryColor: iPhoneSecondaryCaptionColor, secondarySizeAdjustment: iPhoneSecondaryCaptionSizeAdjustment,
+                              secondarySpacing: iPhoneSecondaryCaptionSpacing,
+                              usesJellyfinIPhoneTextLayout: jellyfinIPhoneCaptionAccountID != nil,
+                              textEffects: iPhoneCaptionTextEffects, minimumIndependentSubtitleInset: minimumIndependentInset)
+    }
     #endif
 
     private var iPhonePrimaryTextAppearanceAction: (() -> Void)? {
@@ -1396,23 +1403,28 @@ struct NativePlayerView: View {
             #endif
             #endif
         }
+        #if os(tvOS)
         .overlay(alignment: .bottom) {
-            #if os(tvOS)
             // AVKit's native content tabs cover the lower part of the video.
             NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
                                   previewsTextAboveControls: isTVExternalSubtitlesFocused,
                                   previewsPrimaryPosition: showsTVPrimaryCaptionPositionPreview,
                                   secondaryColor: tvSecondaryCaptionColor, secondarySizeAdjustment: tvSecondaryCaptionSizeAdjustment,
                                   secondarySpacing: tvSecondaryCaptionSpacing)
-            #elseif os(iOS)
-            NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
-                                  secondaryColor: iPhoneSecondaryCaptionColor,
-                                  secondarySizeAdjustment: iPhoneSecondaryCaptionSizeAdjustment,
-                                  secondarySpacing: iPhoneSecondaryCaptionSpacing,
-                                  usesJellyfinIPhoneTextLayout: jellyfinIPhoneCaptionAccountID != nil,
-                                  textEffects: iPhoneCaptionTextEffects)
-            #endif
         }
+        #elseif os(iOS)
+        .overlayPreferenceValue(NativePlayerActionBounds.self, alignment: .bottom) { actionBounds in
+            if showsPlayerActions, !showsSubtitleAdjustmentPanel, session.displaysVerifiedDownloadedSecondarySubtitle,
+               let actionBounds {
+                GeometryReader { geometry in
+                    iPhoneSubtitleOverlay(minimumIndependentInset: geometry[actionBounds].maxY + 8)
+                }
+                .allowsHitTesting(false)
+            } else {
+                iPhoneSubtitleOverlay()
+            }
+        }
+        #endif
         .overlay(alignment: .top) {
             if let track = activeSubtitleDelayTrack {
                 subtitleDelayPanel(for: track)

@@ -178,6 +178,18 @@ struct JellyfinSecondarySubtitleChoices {
             itemID = request.itemID
             self.sourceID = sourceID
         }
+
+        #if os(iOS)
+        init?(downloadedEpisodeID: String, owner: ServerSession) {
+            guard owner.kind == .jellyfin, !owner.token.isEmpty, !owner.authorization.isEmpty,
+                  !owner.accountID.isEmpty, !owner.userID.isEmpty, JellyfinEdlService.isGUID(downloadedEpisodeID) else { return nil }
+            serverURL = owner.baseURL
+            accountID = owner.accountID
+            viewerID = owner.userID
+            itemID = downloadedEpisodeID
+            sourceID = downloadedEpisodeID
+        }
+        #endif
     }
 
     enum Choice: Codable, Equatable {

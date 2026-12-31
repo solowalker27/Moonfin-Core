@@ -1,9 +1,8 @@
 #if os(iOS)
 import AVFoundation
+import CryptoKit
 import Foundation
-#if MOONFIN_AETHER_COMPATIBILITY
 import UIKit
-#endif
 
 struct OfflineSubtitleRecord: Codable {
     let id: Int
@@ -11,6 +10,7 @@ struct OfflineSubtitleRecord: Codable {
     var format: SavedSubtitleFormat? = nil
     var extractedFromMediaSourceID: String? = nil
     var embeddedPGSMetadata: EmbeddedPGSMetadata? = nil
+    var jellyfinSecondary: OfflineJellyfinSecondarySubtitle? = nil
 
     private var savedFormat: SavedSubtitleFormat { format ?? .text }
 
@@ -26,8 +26,11 @@ struct OfflineSubtitleRecord: Codable {
               values.isRegularFile == true, values.isSymbolicLink != true,
               let size = values.fileSize, (1...savedFormat.maximumBytes).contains(size) else { return nil }
         if let extractedFromMediaSourceID, extractedFromMediaSourceID != media.mediaSourceID { return nil }
+        let metadata = savedFormat == .text && jellyfinSecondary?.sourceID == media.mediaSourceID
+            ? jellyfinSecondary?.metadata : nil
         return PlaybackSubtitleTrack(id: id, title: title, localFile: file,
-                                     supportsSecondary: savedFormat == .text, savedFormat: savedFormat,
+                                     supportsSecondary: savedFormat == .text, sourceLanguage: metadata?.language,
+                                     secondaryRestoreMetadata: metadata, savedFormat: savedFormat,
                                      embeddedPGSMetadata: savedFormat == .pgs && extractedFromMediaSourceID != nil
                                         ? embeddedPGSMetadata : nil)
     }
@@ -40,6 +43,7 @@ struct OfflineSubtitleDownload: Sendable {
     var format: SavedSubtitleFormat = .text
     var extractedFromMediaSourceID: String? = nil
     var embeddedPGSMetadata: EmbeddedPGSMetadata? = nil
+    var jellyfinSecondary: OfflineJellyfinSecondarySubtitle? = nil
 
     static func readable(_ files: [Self]) async -> [Self] {
         files.filter { file in
@@ -47,6 +51,93 @@ struct OfflineSubtitleDownload: Sendable {
             if file.format == .pgs { return (try? PGSSubtitleTimeline(data: file.data)) != nil }
             return (try? PlaybackSubtitleCues.readable(file.data)) != nil
         }
+    }
+}
+
+struct OfflineJellyfinSecondarySubtitle: Codable, Equatable, Sendable {
+    let sourceID: String
+    let metadata: SecondarySubtitleRestoreMetadata
+    let digest: Data
+
+    init(sourceID: String, metadata: SecondarySubtitleRestoreMetadata, data: Data) {
+        self.sourceID = sourceID
+        self.metadata = metadata
+        digest = Data(SHA256.hash(data: data))
+    }
+
+    func load(_ file: URL) throws -> PlaybackSubtitleCues {
+        let attributes = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard file.isFileURL, attributes.isRegularFile == true, attributes.isSymbolicLink != true,
+              let size = attributes.fileSize, (1...PlaybackSubtitleCues.maximumBytes).contains(size) else {
+            throw PlaybackFailure("The selected subtitle is unavailable.")
+        }
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        guard let data = try handle.read(upToCount: PlaybackSubtitleCues.maximumBytes + 1),
+              Data(SHA256.hash(data: data)) == digest else { throw PlaybackFailure("The selected subtitle is unavailable.") }
+        return try PlaybackSubtitleCues.readable(data)
+    }
+}
+
+extension DownloadedMedia {
+    fileprivate func canonicalJellyfinCaptionEpisode(in folder: URL) -> String? {
+        guard mediaType == "Episode", quality == nil || quality == .original,
+              let itemID, itemID == mediaSourceID, JellyfinEdlService.isGUID(itemID),
+              folder.isFileURL, URL(fileURLWithPath: fileName).pathExtension.lowercased() == "mp4",
+              localFileSize(in: folder) != nil else { return nil }
+        return itemID
+    }
+}
+
+@MainActor
+struct DownloadedJellyfinSecondarySubtitles {
+    let scope: JellyfinSecondarySubtitleChoices.Scope
+    private let original: DownloadedMedia
+    private let folder: URL
+    private let file: URL
+    private let owner: ServerSession
+    private let currentDownload: () -> DownloadedMedia?
+
+    init?(_ original: DownloadedMedia, owner: ServerSession, folder: URL,
+          currentDownload: @escaping () -> DownloadedMedia?) {
+        guard let episode = original.canonicalJellyfinCaptionEpisode(in: folder), original.accountID == owner.accountID,
+              let scope = JellyfinSecondarySubtitleChoices.Scope(downloadedEpisodeID: episode, owner: owner),
+              original.offlineCaptions?.contains(where: { $0.jellyfinSecondary?.sourceID == episode }) == true else { return nil }
+        self.scope = scope
+        self.original = original
+        self.folder = folder
+        file = folder.appendingPathComponent(original.fileName)
+        self.owner = owner
+        self.currentDownload = currentDownload
+    }
+
+    func permits(_ request: PlaybackRequest) -> Bool { currentOriginal(for: request) != nil }
+
+    private func currentOriginal(for request: PlaybackRequest) -> DownloadedMedia? {
+        guard request.localURL == file, request.serverURL == nil, request.serverKind == .jellyfin,
+              !request.isAudio, !request.isLive, request.accountID == scope.accountID,
+              request.itemID == scope.itemID, request.mediaSourceID == scope.sourceID,
+              request.userID == scope.viewerID, request.deviceID == owner.deviceID,
+              request.accessToken == owner.token, request.authorization == owner.authorization,
+              let current = currentDownload(), current.id == original.id, current.fileName == original.fileName,
+              current.downloadedAt == original.downloadedAt, current.accountID == scope.accountID,
+              current.canonicalJellyfinCaptionEpisode(in: folder) == scope.sourceID else { return nil }
+        return current
+    }
+
+    func sidecars(for request: PlaybackRequest) -> [PlaybackSubtitleTrack: OfflineJellyfinSecondarySubtitle] {
+        guard let current = currentOriginal(for: request) else { return [:] }
+        let records = current.offlineCaptions ?? []
+        var sidecars: [PlaybackSubtitleTrack: OfflineJellyfinSecondarySubtitle] = [:]
+        for record in records {
+            guard records.filter({ $0.id == record.id }).count == 1, let binding = record.jellyfinSecondary,
+                  binding.sourceID == scope.sourceID, binding.metadata.isExternal == true,
+                  TextSubtitleFormat(codec: binding.metadata.codec) == .subrip,
+                  let track = record.track(in: folder, beside: current), track.supportsSecondary,
+                  request.offlineSubtitles.filter({ $0.id == track.id }) == [track] else { continue }
+            sidecars[track] = binding
+        }
+        return sidecars
     }
 }
 
@@ -83,9 +174,19 @@ struct OfflineSubtitleClient {
         #else
         let canPlayMatroska = false
         #endif
-        guard let source = OfflineSubtitleSource(movie: try await server.item(id), sourceID: download.mediaSourceID,
+        let fileFolder = localFile.deletingLastPathComponent()
+        let canBindSecondary = if jellyfin, download.canonicalJellyfinCaptionEpisode(in: fileFolder) != nil,
+                                  localFile == fileFolder.appendingPathComponent(download.fileName) {
+            await MainActor.run { UIDevice.current.userInterfaceIdiom == .phone }
+        } else { false }
+        let exact = if canBindSecondary { try? await exactEpisode(id) } else { nil as MediaItem? }
+        try Task.checkCancellation()
+        let item = if let exact { exact } else { try await server.item(id) }
+        guard let source = OfflineSubtitleSource(movie: item, sourceID: download.mediaSourceID,
                                                  includeExtractableEmbeddedText: jellyfin, includeExternalPGS: jellyfin,
                                                  includeEmbeddedPGS: canPlayMatroska) else { return [] }
+        let episodeSource = exact?.mediaSources?.count == 1 && exact?.mediaSources?.first?.container?.lowercased() == "mp4"
+            ? exact?.mediaSources?.first : nil
         let pending = source.tracks.filter { !stored.contains($0.id) }
         let canRenderPGS = if canPlayMatroska { true } else if pending.contains(where: { $0.savedFormat == .pgs }) {
             (try? await AVURLAsset(url: localFile).load(.isPlayable)) == true
@@ -98,17 +199,37 @@ struct OfflineSubtitleClient {
             try Task.checkCancellation()
             guard track.savedFormat == .text || canRenderPGS else { continue }
             do {
-                let data = if track.savedFormat == .pgs { try await client.loadPGSData(trackID: track.id) }
+                let metadata = track.isJellyfinExternalSubRip
+                    && episodeSource?.mediaInformation?.tracks.filter({ $0.id == track.id }).count == 1
+                    ? track.secondaryRestoreMetadata : nil
+                let exactData = if metadata != nil { try? await client.loadExactTextData(trackID: track.id) } else { nil as Data? }
+                try Task.checkCancellation()
+                let data = if let exactData { exactData }
+                    else if track.savedFormat == .pgs { try await client.loadPGSData(trackID: track.id) }
                     else { try await client.loadData(trackID: track.id) }
+                let binding = if let metadata, let exactData {
+                    OfflineJellyfinSecondarySubtitle(sourceID: source.id, metadata: metadata, data: exactData)
+                } else { nil as OfflineJellyfinSecondarySubtitle? }
                 files.append(OfflineSubtitleDownload(id: track.id, title: track.title, data: data, format: track.savedFormat,
                                                      extractedFromMediaSourceID: track.isExtractedEmbeddedPGS ? source.id : nil,
-                                                     embeddedPGSMetadata: track.embeddedPGSMetadata))
+                                                     embeddedPGSMetadata: track.embeddedPGSMetadata, jellyfinSecondary: binding))
             } catch {
                 failure = error
             }
         }
         if files.isEmpty, let failure { throw failure }
         return files
+    }
+
+    private func exactEpisode(_ id: String) async throws -> MediaItem {
+        let request = try server.request(for: .detail(id))
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        guard response.statusCode == 200, response.url == request.url else { throw MediaServerError.invalidResponse }
+        let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                         limit: 1_048_576, oversizedError: MediaServerError.invalidResponse)
+        let item = try JSONDecoder().decode(MediaItem.self, from: data)
+        guard item.id == id, item.type == "Episode" else { throw MediaServerError.invalidResponse }
+        return item
     }
 }
 #endif

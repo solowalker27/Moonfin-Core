@@ -30,19 +30,21 @@ SCREEN = "MoonfinNativeUITests/OfflineDownloadEditionUITests/testStockEpisodeDet
 NEXT_UP_SCREEN = "MoonfinNativeUITests/OfflineDownloadEditionUITests/testStockTerminalNextUpSelectsTheExactSavedOriginalAfterStop"
 MANUAL_SCREEN = "MoonfinNativeUITests/OfflineDownloadEditionUITests/testStockManualEpisodeQueueUsesExactSavedOriginalAndCanStreamTheQueue"
 CREDITS_SCREEN = "MoonfinNativeUITests/OfflineDownloadEditionUITests/testStockEarlyCreditsNextUpUsesTheExactSavedOriginal"
+OFFLINE_SECONDARY_SCREEN = "MoonfinNativeUITests/OfflineDownloadEditionUITests/testStockSecondaryCaptionsFollowTheExactOfflineOriginal"
+SECONDARY_LANGUAGES = {"eng": "Primary", "fra": "French", "spa": "Spanish"}
 EDIT = b"0 9 0\n"
 OPENING_EDIT = b"0 6 0\n"
 CREDITS_START, CREDITS_END, ORIGINAL_LENGTH = 4, 36, 65
 
 
-def author(media, *, next_up, manual=False, credits=False):
+def author(media, *, next_up, manual=False, credits=False, offline_secondary=False):
     series = media / SHOW
     season = series / "Season 01"
     edits = season / "edl"
     edits.mkdir(parents=True)
     (series / "tvshow.nfo").write_text(f"<tvshow><title>{SHOW}</title><year>2025</year></tvshow>\n")
     clips = []
-    first_duration = ORIGINAL_LENGTH if credits else 48 if manual else 24
+    first_duration = ORIGINAL_LENGTH if credits else 48 if manual or offline_secondary else 24
     for index, (title, color, frequency, duration) in enumerate(zip(
             TITLES, ("red", "green", "blue"), (410, 620, 830), (first_duration, 45, 45)), start=1):
         stem = season / f"{SHOW} S01E{index:02}"
@@ -67,9 +69,16 @@ def author(media, *, next_up, manual=False, credits=False):
         else:
             cue_start = "00:00:01,000" if next_up and index == 2 else "00:00:09,000"
         cue_end = f"00:01:{duration - 1 - 60:02d},000" if credits and index == 1 else "00:00:23,000"
-        stem.with_suffix(".fr.srt").write_text(f"1\n{cue_start} --> {cue_end}\nCaption for {title}\n")
+        if offline_secondary:
+            for language, prefix in SECONDARY_LANGUAGES.items():
+                stem.with_suffix(f".{language}.srt").write_text(
+                    f"1\n00:00:00,000 --> 00:00:43,000\n{prefix} for {title}\n")
+        else:
+            stem.with_suffix(".fr.srt").write_text(f"1\n{cue_start} --> {cue_end}\nCaption for {title}\n")
         clips.append(clip)
     target = edits / f"{clips[1].stem}.edl"
+    if offline_secondary:
+        return clips, target
     if manual or credits:
         (edits / f"{clips[0].stem}.edl").write_bytes(OPENING_EDIT if credits else EDIT)
         return clips, target
@@ -79,7 +88,7 @@ def author(media, *, next_up, manual=False, credits=False):
     return clips, edits / f"{clips[0].stem}.edl"
 
 
-def exact_catalog(admin, viewer, owner, clips, *, next_up, manual=False, credits=False):
+def exact_catalog(admin, viewer, owner, clips, *, next_up, manual=False, credits=False, offline_secondary=False):
     admin.add_library("Episode Originals", "tvshows", "/media")
     admin.request("/Library/Refresh", "POST")
     series_query = urlencode({"Recursive": "true", "IncludeItemTypes": "Series"})
@@ -95,14 +104,20 @@ def exact_catalog(admin, viewer, owner, clips, *, next_up, manual=False, credits
         raise RuntimeError("Stock Jellyfin did not expose the exact three ordered episodes.")
     episode_ids = [row["Id"] for row in listing]
     captions = []
+    secondary = {}
     digests = []
     for index, (identity, clip) in enumerate(zip(episode_ids, clips), start=1):
         for _ in range(30):
             item = viewer.request(f"/Users/{owner}/Items/{identity}?Fields=MediaSources,MediaStreams")
             tracks = [track for source in item.get("MediaSources", []) for track in source.get("MediaStreams", [])]
-            caption = next((track for track in tracks
-                            if track["Type"] == "Subtitle" and track.get("IsExternal")), None)
-            if caption is not None:
+            text = [track for track in tracks if track["Type"] == "Subtitle" and track.get("IsExternal")]
+            if offline_secondary:
+                language_tracks = {track["Language"]: track for track in text}
+                if len(text) == 3 and set(language_tracks) == set(SECONDARY_LANGUAGES):
+                    caption = language_tracks["fra"]
+                    break
+            elif text:
+                caption = text[0]
                 break
             time.sleep(1)
         else:
@@ -113,13 +128,25 @@ def exact_catalog(admin, viewer, owner, clips, *, next_up, manual=False, credits
                 or caption["Codec"] not in ("srt", "subrip")):
             raise RuntimeError("The viewer did not receive the canonical MP4 occurrence.")
         captions.append(caption)
+        if offline_secondary:
+            sidecars = {}
+            for language, track in language_tracks.items():
+                if track["Codec"] not in ("srt", "subrip") or track.get("IsForced"):
+                    raise RuntimeError("Stock did not expose the exact ordinary external SubRip track.")
+                path = f"/Videos/{identity}/{identity}/Subtitles/{track['Index']}/Stream.js"
+                expected = f"{SECONDARY_LANGUAGES[language]} for {TITLES[index - 1]}"
+                if expected not in json.dumps(viewer.request(path)):
+                    raise RuntimeError("The exact stock text delivery did not include its authored cue.")
+                sidecars[language] = {"index": track["Index"], "title": track["DisplayTitle"], "cue": expected}
+            secondary[identity] = sidecars
         query = urlencode({"MediaSourceId": identity})
         original = viewer.request(f"/Items/{identity}/Download?{query}")
         if original != clip.read_bytes():
             raise RuntimeError("The stock Original content differed from the exact authored bytes.")
         digests.append(hashlib.sha256(original).hexdigest())
         edited = f"/Plugins/Edl/ByItem/{identity}?{query}"
-        expected_edit = (OPENING_EDIT if credits else EDIT) if index == (1 if manual or credits else 2) and not next_up else None
+        expected_edit = ((OPENING_EDIT if credits else EDIT)
+                         if index == (1 if manual or credits else 2) and not (next_up or offline_secondary) else None)
         if expected_edit is not None:
             if viewer.request(edited) != expected_edit:
                 raise RuntimeError("The stock EDL did not contain the exact authored edit.")
@@ -133,7 +160,11 @@ def exact_catalog(admin, viewer, owner, clips, *, next_up, manual=False, credits
                 raise RuntimeError("An unexpected edit was returned for an unedited episode.")
     if len(set(digests)) != 3 or len({caption["Index"] for caption in captions}) != 1:
         raise RuntimeError("The fixture must prove independent exact Originals and same-index captions.")
-    return episode_ids, captions, digests
+    if offline_secondary:
+        first, sibling = (secondary[episode_ids[index]]["fra"] for index in (0, 2))
+        if (first["index"], first["title"]) != (sibling["index"], sibling["title"]) or first["cue"] == sibling["cue"]:
+            raise RuntimeError("The two owned Episodes must share the French descriptor and index, with distinct cues.")
+    return episode_ids, captions, digests, secondary
 
 
 def exact_credits(admin, viewer, episode):
@@ -160,9 +191,14 @@ class EpisodeRelay(DOWNLOAD["LocalFirstRelay"]):
                 return {"kind": "segments", "item": parts[1], "source": parts[1]}
             if self.command == "POST" and parts[0] == "UserPlayedItems":
                 return {"kind": "watched", "item": parts[-1], "source": parts[-1]}
+        if self.server.credits or self.server.offline_secondary:
+            parts = target.path.strip("/").split("/")
             if (self.command == "GET" and len(parts) == 6 and parts[0] == "Videos"
                     and parts[3] == "Subtitles" and parts[4].isdigit()):
-                return {"kind": "subtitle", "item": parts[1], "source": parts[2], "subtitleIndex": int(parts[4])}
+                event = {"kind": "subtitle", "item": parts[1], "source": parts[2], "subtitleIndex": int(parts[4])}
+                if self.server.offline_secondary:
+                    event["authorized"] = bool(self.headers.get("Authorization"))
+                return event
         return super().event(target, details)
 
     def dispatch(self):
@@ -183,6 +219,31 @@ class EpisodeRelay(DOWNLOAD["LocalFirstRelay"]):
                         self.server.receipt["transport"].append({**event, "status": 503})
                     return self.status(503)
             self.rfile = BytesIO(body)
+        if self.server.offline_secondary:
+            if route in ("/fixture/local-episode/offline", "/fixture/local-episode/online") and self.command == "POST":
+                if self.headers.get("X-Moonfin-Fixture-Key") != self.server.control_key:
+                    return self.status(404)
+                with self.server.lock:
+                    self.server.offline = route.endswith("/offline")
+                    self.server.receipt["connectivity"].append(self.server.offline)
+                return self.status(204)
+            if self.server.offline and route != "/fixture/local-episode":
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                details = json.loads(body) if body and self.headers.get("Content-Type", "").startswith("application/json") else {}
+                event = self.event(target, details)
+                if event and event["kind"] != "bookmark":
+                    with self.server.lock:
+                        self.server.receipt["blockedPlayback"].append(event)
+                return self.status(503)
+            if route == self.server.legacy_sidecar and not target.query and self.command == "GET":
+                event = self.event(target, {})
+                with self.server.lock:
+                    self.server.receipt["transport"].append({**event, "status": 302})
+                self.send_response(302)
+                self.send_header("Location", self.server.legacy_sidecar + "?stock=legacy")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
         if route not in ("/fixture/local-episode", "/fixture/local-episode/edit",
                          "/fixture/local-episode/clear-edit", "/fixture/local-episode/accept", "/fixture/local-episode/refuse"):
             return super().dispatch()
@@ -213,6 +274,8 @@ class EpisodeRelay(DOWNLOAD["LocalFirstRelay"]):
                 "bookmark": current.get("positionTicks"),
                 "completed": current.get("bookmarkCompleted", False),
             }
+            if self.server.offline_secondary:
+                result.update(offline=self.server.offline, blockedPlayback=self.server.receipt["blockedPlayback"])
             return self.status(200, json.dumps(result).encode())
 
 
@@ -231,7 +294,7 @@ def verify_saved(device, account, identities, digests, *, saved_index, sibling_i
             raise RuntimeError("The saved file does not equal its exact stock Original.")
 
 
-def signed_flow(options, admin, user, owner, password, identities, captions, digests, edit, marker=None):
+def signed_flow(options, admin, user, owner, password, identities, captions, digests, edit, marker=None, secondary=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), EpisodeRelay) as relay:
         relay.stock_port = urlsplit(admin.address).port
         relay.lock = Lock()
@@ -242,10 +305,17 @@ def signed_flow(options, admin, user, owner, password, identities, captions, dig
         relay.edl_item = identities[saved_index]
         relay.stop_item = identities[0] if options.next_up or options.manual or options.credits else None
         relay.credits = options.credits
+        relay.offline_secondary = options.offline_secondary
+        relay.offline = False
         relay.authored_edl = edit
         relay.control_key = secrets.token_urlsafe(24)
         relay.device = options.device
         relay.receipt = {"transport": []}
+        if options.offline_secondary:
+            sibling = identities[sibling_index]
+            legacy_index = secondary[sibling]["spa"]["index"]
+            relay.legacy_sidecar = f"/Videos/{sibling}/{sibling}/Subtitles/{legacy_index}/Stream.js"
+            relay.receipt.update(connectivity=[], blockedPlayback=[], stockCaptions=secondary)
         address = f"http://127.0.0.1:{relay.server_port}"
         relay.download_account = f"jellyfin|{address}|{owner}"
         environment = {f"MOONFIN_EDITION_{key}": value for key, value in {
@@ -264,6 +334,8 @@ def signed_flow(options, admin, user, owner, password, identities, captions, dig
                 "end": marker["EndTicks"], "duration": ORIGINAL_LENGTH * 10_000_000,
                 "predecessorCaption": captions[0]["DisplayTitle"],
             })
+        if options.offline_secondary:
+            environment["MOONFIN_EDITION_OFFLINE_SECONDARY"] = json.dumps(secondary)
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
         try:
@@ -271,7 +343,9 @@ def signed_flow(options, admin, user, owner, password, identities, captions, dig
             DOWNLOAD["run_hosted_test"](options.device, xctestrun, options.seed_result.resolve(), environment, SEED)
             verify_saved(options.device, relay.download_account, identities, digests, saved_index=saved_index, sibling_index=sibling_index)
             runner = os.environ | {f"TEST_RUNNER_{key}": value for key, value in environment.items()}
-            if options.credits:
+            if options.offline_secondary:
+                selector = OFFLINE_SECONDARY_SCREEN
+            elif options.credits:
                 selector = CREDITS_SCREEN
             else:
                 selector = MANUAL_SCREEN if options.manual else NEXT_UP_SCREEN if options.next_up else SCREEN
@@ -303,6 +377,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--next-up", action="store_true", help="Start online and resolve the immediate saved terminal successor")
     modes.add_argument("--manual", action="store_true", help="Resolve an exact saved episode during manual queue transport")
+    modes.add_argument("--offline-secondary", action="store_true", help="Verify exact secondary choice across a stock saved Original")
     modes.add_argument("--credits", action="store_true", help="Resolve the immediate saved Original from early Credits Next Up")
     parser.add_argument("--chapter-segments", type=Path, help="Official Chapter Segments Provider 5 archive for early Credits")
     options = parser.parse_args()
@@ -325,8 +400,9 @@ def main():
             with SEGMENTS["ZipFile"](options.chapter_segments) as archive:
                 for name in ("Jellyfin.Plugin.ChapterSegments.dll", "meta.json"):
                     (directory / name).write_bytes(archive.read(name))
-        clips, edit = author(media, next_up=options.next_up, manual=options.manual, credits=options.credits)
-        label = ("iphone-credits-local-original" if options.credits else "iphone-episode-manual-original" if options.manual
+        clips, edit = author(media, next_up=options.next_up, manual=options.manual, credits=options.credits,
+                             offline_secondary=options.offline_secondary)
+        label = ("iphone-offline-secondary" if options.offline_secondary else "iphone-credits-local-original" if options.credits else "iphone-episode-manual-original" if options.manual
                  else "iphone-local-first-next-up" if options.next_up else "iphone-local-first-episode")
         container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
                         "--label", f"org.moonfin.fixture={label}",
@@ -340,14 +416,15 @@ def main():
             BOOT(admin, secrets.token_urlsafe(18))
             user = "local-first-episode-viewer"
             viewer, owner, password = DOWNLOAD["ordinary_downloader"](admin, user)
-            identities, captions, digests = exact_catalog(admin, viewer, owner, clips, next_up=options.next_up,
-                                                         manual=options.manual, credits=options.credits)
+            identities, captions, digests, secondary = exact_catalog(
+                admin, viewer, owner, clips, next_up=options.next_up, manual=options.manual, credits=options.credits,
+                offline_secondary=options.offline_secondary)
             marker = exact_credits(admin, viewer, identities[0]) if options.credits else None
             version = viewer.request("/System/Info/Public")["Version"]
             print(f"Stock Jellyfin {version} verified three ordered canonical MP4 Originals with distinct exact bytes, "
                   "same-index sibling captions, and the expected initial exact EDL state.", flush=True)
             if not options.probe:
-                signed_flow(options, admin, user, owner, password, identities, captions, digests, edit, marker)
+                signed_flow(options, admin, user, owner, password, identities, captions, digests, edit, marker, secondary)
         finally:
             RUN("docker", "stop", container, capture=True)
 

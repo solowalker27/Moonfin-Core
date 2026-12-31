@@ -746,6 +746,303 @@ final class OfflineDownloadEditionUITests: XCTestCase {
         XCTAssertEqual(Set(keptTrack.savedItems), [first, saved])
     }
 
+    // The pinned secondary choice survives a change between a server stream and the same saved Original.
+    @MainActor
+    func testStockSecondaryCaptionsFollowTheExactOfflineOriginal() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_EDITION_LOCAL_KEY"],
+              let metadata = environment["MOONFIN_EDITION_OFFLINE_SECONDARY"] else {
+            throw XCTSkip("Run with the disposable stock saved-Original subtitle fixture.")
+        }
+        continueAfterFailure = false
+        let item = try XCTUnwrap(environment["MOONFIN_EDITION_ITEM"])
+        let title = try XCTUnwrap(environment["MOONFIN_EDITION_TITLE"])
+        let sibling = try XCTUnwrap(environment["MOONFIN_EDITION_SAVED_LATER"])
+        struct Track: Decodable {
+            let index: Int
+            let title: String
+            let cue: String
+        }
+        let stock = try JSONDecoder().decode([String: [String: Track]].self, from: Data(metadata.utf8))
+        let tracks = try XCTUnwrap(stock[item])
+        let siblingTracks = try XCTUnwrap(stock[sibling])
+        let primary = try XCTUnwrap(tracks["eng"])
+        let french = try XCTUnwrap(tracks["fra"])
+        let spanish = try XCTUnwrap(tracks["spa"])
+        let siblingPrimary = try XCTUnwrap(siblingTracks["eng"])
+        let siblingFrench = try XCTUnwrap(siblingTracks["fra"])
+        let legacySpanish = try XCTUnwrap(siblingTracks["spa"])
+        XCTAssertEqual(french.index, siblingFrench.index)
+        XCTAssertEqual(french.title, siblingFrench.title)
+        XCTAssertNotEqual(french.cue, siblingFrench.cue)
+
+        struct Receipt: Decodable {
+            struct Event: Codable, Equatable {
+                let kind: String
+                let item: String
+                let source: String
+                let session: String?
+                let method: String?
+                let ticks: Int64?
+                let status: Int?
+                let subtitleIndex: Int?
+                let authorized: Bool?
+            }
+            let transport: [Event]
+            let blockedPlayback: [Event]
+            let offline: Bool
+            let savedItems: [String]
+        }
+        func request(_ action: String? = nil) async throws -> Receipt? {
+            var request = URLRequest(url: url.appending(path: "fixture/local-episode" + (action.map { "/" + $0 } ?? "")))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            request.httpMethod = action == nil ? "GET" : "POST"
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, action == nil ? 200 : 204)
+            return action == nil ? try JSONDecoder().decode(Receipt.self, from: data) : nil
+        }
+        func stockState() async throws -> Receipt {
+            let value = try await request()
+            return try XCTUnwrap(value)
+        }
+        func onlineEvents() async throws -> [Receipt.Event] {
+            try await stockState().transport.filter { $0.kind != "bookmark" }
+        }
+        func awaitEvent(_ condition: (Receipt.Event) -> Bool, after offset: Int) async throws -> Receipt.Event {
+            let deadline = ContinuousClock.now + .seconds(16)
+            repeat {
+                if let event = try await onlineEvents().dropFirst(offset).first(where: condition) { return event }
+                try await Task.sleep(for: .milliseconds(140))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Receipt.Event?, "The exact stock playback event did not arrive.")
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = try openEditionViewer(address: address, environment: environment, additionalArguments: [
+            "-applyEDL", "NO", "-maximumBitrate", "0", "-autoplayNextEpisode", "NO"
+        ])
+        defer { app.terminate() }
+        selectTab("Settings", in: app)
+        let settingsSearch = app.searchFields.firstMatch
+        tap(settingsSearch, in: app)
+        settingsSearch.typeText("secondary subtitles")
+        tap(app.buttons["settings.search.result.secondary-subtitles"].firstMatch, in: app)
+        let enabled = app.switches["settings.playback.secondarySubtitles.enabled"].firstMatch
+        XCTAssertTrue(enabled.waitForExistence(timeout: 6), app.debugDescription)
+        if enabled.value as? String == "0" { tap(enabled.switches.firstMatch, in: app) }
+        XCTAssertEqual(enabled.value as? String, "1")
+        tap(app.buttons["settings.playback.secondarySubtitles.language"].firstMatch, in: app)
+        let spanishLanguage = app.buttons["settings.playback.secondarySubtitles.language.spa"].firstMatch
+        for _ in 0..<5 where !spanishLanguage.isHittable { app.swipeUp() }
+        tap(spanishLanguage, in: app)
+        tap(app.navigationBars["Preferred Language"].buttons.firstMatch, in: app)
+
+        let play = app.buttons["detail.play"].firstMatch
+        let menu = app.buttons["playback.externalSubtitles"].firstMatch
+        let primaryCue = app.staticTexts["playback.subtitleText"].firstMatch
+        let secondaryCue = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60))
+        func playerControl(_ control: XCUIElement) {
+            if !control.isHittable { picture.tap() }
+            tap(control, in: app)
+        }
+        func toggleNativeTransport() {
+            let native = app.buttons.matching(NSPredicate(format: "identifier == %@", "Play/Pause")).firstMatch
+            if !native.isHittable { picture.tap() }
+            XCTAssertTrue(native.waitForExistence(timeout: 6), app.debugDescription)
+            let frame = native.frame
+            let viewport = app.frame
+            XCTAssertTrue(viewport.contains(CGPoint(x: frame.midX, y: frame.midY)))
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - viewport.minX, dy: frame.midY - viewport.minY)).tap()
+        }
+        func choosePrimary(_ track: Track) {
+            playerControl(menu)
+            let exact = app.buttons["playback.captions.primary.external.\(track.index)"].firstMatch
+            tap(exact.exists ? exact : app.buttons[track.title].firstMatch, in: app)
+            XCTAssertTrue(primaryCue.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(primaryCue.label, track.cue)
+        }
+        func chooseSecondary(_ track: Track?, checksRanking: Bool = false) {
+            playerControl(menu)
+            tap(app.buttons["playback.secondarySubtitle"].firstMatch, in: app)
+            if checksRanking {
+                let favored = app.buttons[spanish.title].firstMatch
+                let alternate = app.buttons[french.title].firstMatch
+                XCTAssertTrue(favored.waitForExistence(timeout: 6) && alternate.isHittable, app.debugDescription)
+                XCTAssertLessThan(favored.frame.midY, alternate.frame.midY)
+            }
+            if let track {
+                let exact = app.buttons["playback.captions.secondary.\(track.index)"].firstMatch
+                tap(exact.exists ? exact : app.buttons[track.title].firstMatch, in: app)
+            } else {
+                let off = app.buttons["playback.captions.secondary.off"].firstMatch
+                tap(off.exists ? off : app.buttons["Off"].firstMatch, in: app)
+            }
+        }
+        func verifyBilingual(_ secondary: Track, named name: String) throws {
+            XCTAssertTrue(secondaryCue.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(secondaryCue.label, secondary.cue)
+            XCTAssertEqual(primaryCue.label, primary.cue)
+            let screenshot = app.screenshot()
+            let recognition = VNRecognizeTextRequest()
+            try VNImageRequestHandler(data: screenshot.pngRepresentation).perform([recognition])
+            let words = recognition.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ") ?? ""
+            XCTAssertTrue(words.localizedCaseInsensitiveContains(primary.cue), words)
+            XCTAssertTrue(words.localizedCaseInsensitiveContains(secondary.cue), words)
+            let proof = XCTAttachment(screenshot: screenshot)
+            proof.name = name
+            proof.lifetime = .keepAlways
+            add(proof)
+        }
+        func openExactDetails() {
+            selectTab("Search", in: app)
+            if play.isHittable { return }
+            let search = app.searchFields.firstMatch
+            tap(search, in: app)
+            if search.value as? String != title { search.typeText(title) }
+            tap(app.buttons["catalog.item.\(item)"].firstMatch, in: app)
+            let fullDetails = app.buttons["detail.quickLook.fullDetails"].firstMatch
+            if fullDetails.waitForExistence(timeout: 2) { tap(fullDetails, in: app) }
+            XCTAssertTrue(play.waitForExistence(timeout: 6), app.debugDescription)
+        }
+        func openOnline(after offset: Int) async throws -> String {
+            openExactDetails()
+            let detailsSubtitles = app.buttons["detail.subtitles"].firstMatch
+            for _ in 0..<5 where !detailsSubtitles.isHittable { app.swipeUp() }
+            tap(detailsSubtitles, in: app)
+            let picker = app.navigationBars["Subtitle Track"]
+            XCTAssertTrue(picker.waitForExistence(timeout: 6), app.debugDescription)
+            tap(app.buttons[primary.title].firstMatch, in: app)
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(detailsSubtitles.value as? String, primary.title)
+            for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+            tap(play, in: app)
+            let start = try await awaitEvent({ $0.kind == "start" && $0.item == item }, after: offset)
+            XCTAssertEqual(start.source, item)
+            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertEqual(start.status, 204)
+            toggleNativeTransport()
+            XCTAssertTrue(primaryCue.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(primaryCue.label, primary.cue)
+            return try XCTUnwrap(start.session)
+        }
+        func closeOnline(_ session: String, after offset: Int) async throws {
+            tap(app.revealPlayerCloseControl(), in: app)
+            XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+            let stop = try await awaitEvent({ $0.kind == "stop" && $0.session == session }, after: offset)
+            XCTAssertEqual(stop.item, item)
+            XCTAssertEqual(stop.source, item)
+            XCTAssertEqual(stop.status, 204)
+        }
+        func openDownloads() {
+            selectTab("Downloads", in: app)
+            if app.buttons["downloads.item.\(item)"].firstMatch.isHittable { return }
+            let series = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "downloads.series.")).firstMatch
+            tap(series, in: app)
+        }
+        func openLocal(_ saved: String) {
+            tap(app.buttons["downloads.item.\(saved)"].firstMatch, in: app)
+            toggleNativeTransport()
+        }
+        func closeLocal(_ saved: String) {
+            tap(app.revealPlayerCloseControl(), in: app)
+            XCTAssertTrue(app.buttons["downloads.item.\(saved)"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        let seeded = try await stockState()
+        XCTAssertEqual(Set(seeded.savedItems), [item, sibling])
+        let beforeFirst = try await onlineEvents().count
+        let first = try await openOnline(after: beforeFirst)
+        XCTAssertFalse(secondaryCue.exists, "Language ranking must never select a secondary track.")
+        chooseSecondary(french)
+        try verifyBilingual(french, named: "Exact French choice on the original server session")
+        try await closeOnline(first, after: beforeFirst)
+
+        openDownloads()
+        let beforeOffline = try await onlineEvents()
+        _ = try await request("offline")
+        let disconnected = try await stockState()
+        XCTAssertTrue(disconnected.offline)
+        openLocal(item)
+        XCTAssertTrue(secondaryCue.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(secondaryCue.label, french.cue)
+        if !menu.isHittable { picture.tap() }
+        XCTAssertTrue(menu.waitForExistence(timeout: 6) && menu.isHittable, app.debugDescription)
+        let cleared = secondaryCue.frame
+        XCTAssertFalse(cleared.intersects(menu.frame), "The restored secondary caption must leave the real Subtitles control clear.")
+        let toolbarProof = XCTAttachment(screenshot: app.screenshot())
+        toolbarProof.name = "Restored offline secondary cue clears the visible toolbar"
+        toolbarProof.lifetime = .keepAlways
+        add(toolbarProof)
+        toggleNativeTransport()
+        let quietDeadline = ContinuousClock.now + .seconds(9)
+        while secondaryCue.exists, secondaryCue.frame.minY >= cleared.minY, ContinuousClock.now < quietDeadline {
+            try await Task.sleep(for: .milliseconds(160))
+        }
+        XCTAssertTrue(secondaryCue.exists)
+        XCTAssertEqual(secondaryCue.label, french.cue)
+        XCTAssertLessThan(secondaryCue.frame.minY, cleared.minY)
+        let quietProof = XCTAttachment(screenshot: app.screenshot())
+        quietProof.name = "Restored offline cue stays visible after the toolbar fades"
+        quietProof.lifetime = .keepAlways
+        add(quietProof)
+        toggleNativeTransport()
+        choosePrimary(primary)
+        try verifyBilingual(french, named: "Exact French choice restored to the owned offline Original")
+        chooseSecondary(spanish, checksRanking: true)
+        try verifyBilingual(spanish, named: "Independent primary and new Spanish choice on the offline Original")
+        closeLocal(item)
+
+        openLocal(sibling)
+        choosePrimary(siblingPrimary)
+        XCTAssertTrue(secondaryCue.waitForNonExistence(timeout: 3), app.debugDescription)
+        chooseSecondary(legacySpanish)
+        XCTAssertTrue(secondaryCue.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(secondaryCue.label, legacySpanish.cue)
+        XCTAssertEqual(primaryCue.label, siblingPrimary.cue)
+        closeLocal(sibling)
+        let offline = try await stockState()
+        let offlineEvents = try await onlineEvents()
+        XCTAssertTrue(offline.offline)
+        XCTAssertTrue(offline.blockedPlayback.isEmpty)
+        XCTAssertEqual(offlineEvents, beforeOffline, "The downloaded playback must need no server session or sidecar.")
+        _ = try await request("online")
+        let second = try await openOnline(after: beforeOffline.count)
+        try verifyBilingual(spanish, named: "Exact choice made offline on the next server session")
+        try await closeOnline(second, after: beforeOffline.count)
+
+        openDownloads()
+        let beforeOff = try await onlineEvents()
+        _ = try await request("offline")
+        openLocal(item)
+        choosePrimary(primary)
+        try verifyBilingual(spanish, named: "Last exact choice restored before deliberate Off")
+        chooseSecondary(nil)
+        XCTAssertTrue(secondaryCue.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(primaryCue.label, primary.cue)
+        closeLocal(item)
+        let localOff = try await stockState()
+        let localOffEvents = try await onlineEvents()
+        XCTAssertTrue(localOff.offline)
+        XCTAssertTrue(localOff.blockedPlayback.isEmpty)
+        XCTAssertEqual(localOffEvents, beforeOff)
+        _ = try await request("online")
+        let third = try await openOnline(after: beforeOff.count)
+        XCTAssertTrue(secondaryCue.waitForNonExistence(timeout: 4), app.debugDescription)
+        try await closeOnline(third, after: beforeOff.count)
+        let history = try await onlineEvents()
+        let sessions = [first, second, third]
+        XCTAssertEqual(Set(sessions).count, 3)
+        XCTAssertEqual(history.filter { $0.kind == "start" }.compactMap(\.session), sessions)
+        XCTAssertEqual(history.filter { $0.kind == "stop" }.compactMap(\.session), sessions)
+        let reads = history.dropFirst(beforeFirst).filter { $0.kind == "subtitle" }
+        XCTAssertTrue(reads.allSatisfy { $0.authorized == true && $0.item == item && $0.source == item && $0.status == 200 })
+        XCTAssertEqual(reads.filter { $0.subtitleIndex == french.index }.count, 1)
+        XCTAssertEqual(reads.filter { $0.subtitleIndex == spanish.index }.count, 1)
+    }
+
     // The pinned local-first resolver looks up a download without replacing the original queue.
     @MainActor
     func testStockEpisodeDetailsUsesTheOriginalAndKeepsTheOnlineSeriesQueue() async throws {
@@ -1320,7 +1617,9 @@ final class OfflineDownloadEditionUITests: XCTestCase {
             tap(field, in: app)
             field.typeText(value)
         }
-        tap(app.buttons["login.signIn"], in: app)
+        let signIn = app.buttons["login.signIn"]
+        for _ in 0..<4 where !signIn.isHittable { app.swipeUp() }
+        tap(signIn, in: app)
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
         let passwordSave = app.sheets["Save Password?"]
         let postponePasswordSave = passwordSave.buttons["Not Now"]

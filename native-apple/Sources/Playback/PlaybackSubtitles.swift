@@ -501,13 +501,17 @@ struct PlaybackSubtitleClient {
     }
 
     func loadExactText(trackID: Int, preservesPortableEmphasis: Bool = false) async throws -> PlaybackSubtitleCues {
+        let data = try await loadExactTextData(trackID: trackID)
+        return try PlaybackSubtitleCues.readable(data, preservesPortableEmphasis: preservesPortableEmphasis)
+    }
+
+    func loadExactTextData(trackID: Int) async throws -> Data {
         let request = try subtitleRequest(trackID: trackID, tail: ["Stream.js"])
         let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
         let failure = PlaybackFailure("The server could not provide the subtitle text.")
         guard response.statusCode == 200 else { throw failure }
-        let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
-                                                       limit: PlaybackSubtitleCues.maximumBytes, oversizedError: failure)
-        return try PlaybackSubtitleCues.readable(data, preservesPortableEmphasis: preservesPortableEmphasis)
+        return try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                     limit: PlaybackSubtitleCues.maximumBytes, oversizedError: failure)
     }
 
     func loadData(trackID: Int) async throws -> Data {

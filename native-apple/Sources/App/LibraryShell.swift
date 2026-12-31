@@ -2454,6 +2454,18 @@ struct MoonfinLibraryShell: View {
         )
         request.offlineSubtitles = downloads.offlineSubtitles(for: item)
         request.offlineChapters = item.chapters ?? []
+        if let owner = session, accounts.active == owner, UIDevice.current.userInterfaceIdiom == .phone,
+           !kidsModePolicy.enabled {
+            let revision = accounts.activeProfileRevision
+            let access = DownloadedJellyfinSecondarySubtitles(item, owner: owner, folder: downloads.folder) { [accounts, downloads] in
+                guard accounts.active == owner, accounts.activeProfileRevision == revision else { return nil }
+                return downloads.items(for: owner.accountID).first { $0.id == item.id && $0.fileName == item.fileName }
+            }
+            if let access {
+                request.mediaSourceID = access.scope.sourceID
+                request.downloadedJellyfinSecondarySubtitles = access
+            }
+        }
         #if MOONFIN_AETHER_COMPATIBILITY
         if let session, session.kind == .jellyfin, accounts.active == session,
            UIDevice.current.userInterfaceIdiom == .phone {

@@ -1044,7 +1044,8 @@ final class DownloadLibrary {
                 let record = OfflineSubtitleRecord(id: subtitle.id, title: subtitle.title,
                                                    format: subtitle.format == .text ? nil : subtitle.format,
                                                    extractedFromMediaSourceID: subtitle.extractedFromMediaSourceID,
-                                                   embeddedPGSMetadata: subtitle.embeddedPGSMetadata)
+                                                   embeddedPGSMetadata: subtitle.embeddedPGSMetadata,
+                                                   jellyfinSecondary: subtitle.jellyfinSecondary)
                 guard let destination = record.file(in: folder, beside: item) else { continue }
                 try subtitle.data.write(to: destination, options: .atomic)
                 known.insert(record.id)
