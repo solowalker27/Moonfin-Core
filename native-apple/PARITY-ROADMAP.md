@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**173 of 205 work packages complete. 32 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**174 of 206 work packages complete. 32 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 45 | 1 | 3 | 2 |
 | iPhone and shared catalog | 51 | 1 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
-| Apple TV | 44 | 1 | 3 | 1 |
+| Apple TV | 45 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **173** | **3** | **19** | **10** |
+| **Total** | **174** | **3** | **19** | **10** |
 
-**Active work** covers iPhone PGS sidecars for converted downloads, per-viewer Calendar layout and scope, and Apple TV reversible album Shuffle.
+**Active work** covers iPhone PGS sidecars for converted downloads, per-viewer Calendar layout and scope, and Apple TV Books Authors.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -209,13 +209,14 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Apple TV Details section preferences** | Apple TV Jellyfin Movie and Series Details retain the viewer’s Siri-selected Cast, Crew, Studios, Extras and More Like This visibility. |
 | Complete | **Books Favorites on Apple TV** | Siri browses the viewer’s exact authorized favorite Books, Audiobooks and Comics and restores the selected format through Details Back. |
 | Complete | **Apple TV Guide last-channel focus** | Fresh Apple TV Jellyfin Guide entry focuses the last authorized, visible tuned channel for the current viewer without retuning. |
+| In progress | **Books Authors on Apple TV** | Browse exact authorized author credits in the selected Jellyfin Books library and return with Siri focus. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Complete | **Apple TV album Lyrics continuity** | The native Lyrics panel keeps the exact eligible Jellyfin album open through a natural track change and displays the successor’s own lyrics. |
 | Complete | **Favorite the playing album track on Apple TV** | Siri updates and verifies favorite status for the exact authorized Jellyfin album track without interrupting playback. |
 | Complete | **Apple TV Album Radio** | Eligible Apple TV Jellyfin albums append exact authorized Instant Mix recommendations, show them in Siri Queue, and start only after accepted predecessor Stop. |
 | Complete | **Add the playing song to a playlist on Apple TV** | Siri adds the exact active Jellyfin album track to an owned private music playlist and verifies uncertain results without another write. |
-| In progress | **Reversible album Shuffle on Apple TV** | Shuffle and restore an eligible Jellyfin album queue while preserving the exact active occurrence and playback. |
+| Complete | **Reversible album Shuffle on Apple TV** | Siri can shuffle or restore the eligible exact Jellyfin album queue around the current occurrence without interrupting playback. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Complete | **Screensaver excluded genres** | Apple TV saves exact Jellyfin genre names per viewer with Siri and filters native Library Art Preview. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
@@ -342,7 +343,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV Lyrics stay open through eligible Jellyfin album track changes and display the current song’s lyrics.
 - Expanded and inline iPhone artwork, Play/Pause, Repeat-aware Next for eligible albums and playlists, and Stop, with exact profile retirement.
 - Apple TV Menu returns from an album to browsing, Now Playing reopens the same session, and Siri can favorite or add the exact playing album track to a private playlist.
-- iPhone and Apple TV offer Previous, Next and Repeat on eligible Jellyfin Direct Play albums. iPhone adds Music Sleep Timer. Apple TV also supports chapters and eligible Opus-to-AAC HLS transport.
+- iPhone and Apple TV offer Previous, Next and Repeat on eligible Jellyfin Direct Play albums. iPhone adds Music Sleep Timer. Apple TV also supports chapters eligible Opus-to-AAC HLS transport and reversible Shuffle on supported playing albums.
 - Private music-only playlists retain playback and duplicate occurrences on both platforms, with Repeat on eligible Direct Play playlists.
 - iPhone context Play and Apple TV row Play start from the exact private playlist occurrence and reject stale ordering.
 - iPhone and Apple TV private music playlist Shuffle keeps every occurrence and the same native queue while browsing.
