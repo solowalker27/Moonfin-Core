@@ -1029,11 +1029,129 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
     }
 
     @MainActor
-    private func signIn(provider: String, address: String, extraArguments: [String] = []) -> XCUIApplication {
+    func testStockJellyfinConfirmsStandaloneSeriesEditAndRefreshesScheduledRecordings() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_STANDALONE_SERIES_"
+        guard let address = environment[prefix + "URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = environment[prefix + "KEY"] else {
+            throw XCTSkip("Run with the ordinary stock Jellyfin standalone Series Recordings fixture.")
+        }
+        continueAfterFailure = false
+        func fixture(_ field: String) throws -> String { try XCTUnwrap(environment[prefix + field]) }
+        let rule = try fixture("RULE")
+        let title = try fixture("TITLE")
+        let neighbor = try fixture("NEIGHBOR")
+        let repeated = try fixture("REPEAT")
+        let pending = try fixture("NEXT")
+        let unrelated = try fixture("OTHER")
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let kind: String
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let outcome: String?
+            }
+            let transactions: [Event]
+            let playback: [String]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/series-list"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let app = signIn(provider: "Jellyfin", address: address, username: try fixture("USER"), password: try fixture("PASSWORD"))
+        defer { app.terminate() }
+        openLiveTV(in: app, usingLibrariesToolbar: true)
+        func openScheduled() {
+            tap(app.buttons["Scheduled Recordings"].firstMatch)
+            XCTAssertTrue(app.navigationBars["Scheduled Recordings"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.buttons["liveTV.schedule.\(pending)"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.buttons["liveTV.schedule.\(unrelated)"].firstMatch.exists, app.debugDescription)
+        }
+        func openTargetRule() {
+            tap(app.buttons["dvr.series.rule.\(rule)"].firstMatch)
+            XCTAssertTrue(app.navigationBars["Series Settings"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.buttons["dvr.series.episodes"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        openScheduled()
+        XCTAssertTrue(app.buttons["liveTV.schedule.\(repeated)"].firstMatch.exists, app.debugDescription)
+        tap(app.navigationBars["Scheduled Recordings"].buttons.firstMatch)
+        tap(app.buttons["Series Recordings"].firstMatch)
+        XCTAssertTrue(app.buttons[neighbor].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        openTargetRule()
+        XCTAssertTrue(app.staticTexts[title].firstMatch.exists, app.debugDescription)
+        tap(app.buttons["dvr.series.episodes"].firstMatch)
+        tap(app.buttons["New Episodes Only"].firstMatch)
+        let padding = app.buttons["dvr.series.postPadding"].firstMatch
+        reveal(padding, in: app)
+        tap(padding)
+        tap(app.buttons["2 minutes"].firstMatch)
+        let save = app.buttons["dvr.series.save"].firstMatch
+        XCTAssertTrue(save.isEnabled, app.debugDescription)
+        tap(save)
+
+        let problem = app.alerts["Series Recording"].firstMatch
+        XCTAssertTrue(problem.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(problem.staticTexts["The server hasn’t confirmed the updated series settings."].exists)
+        XCTAssertTrue(app.navigationBars["Series Settings"].firstMatch.exists)
+        let unconfirmed = try await receipt()
+        XCTAssertEqual(unconfirmed.transactions.filter { $0.kind == "write" }.map(\.outcome), ["acknowledged-only"])
+        XCTAssertFalse(app.staticTexts["Series recording updated"].firstMatch.exists)
+        tap(problem.buttons["OK"].firstMatch)
+
+        tap(save)
+        let seriesList = app.navigationBars["Series Recordings"].firstMatch
+        XCTAssertTrue(seriesList.waitForExistence(timeout: 8), app.debugDescription)
+        let notice = app.staticTexts["Series recording updated"].firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons[neighbor].firstMatch.exists)
+        let deadline = ContinuousClock.now + .seconds(8)
+        var confirmed = try await receipt()
+        while let mutation = confirmed.transactions.lastIndex(where: { $0.kind == "write" }),
+              !confirmed.transactions.dropFirst(mutation + 1).contains(where: { $0.kind == "series-list" }),
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(150))
+            confirmed = try await receipt()
+        }
+        let writes = confirmed.transactions.enumerated().filter { $0.element.kind == "write" }
+        XCTAssertEqual(writes.map(\.element.outcome), ["acknowledged-only", "stock"])
+        XCTAssertTrue(writes.allSatisfy { $0.element.status == 204 && $0.element.authorized && $0.element.path.hasSuffix("/\(rule)") })
+        let result = try XCTUnwrap(writes.last?.offset)
+        let readback = Array(confirmed.transactions.dropFirst(result + 1))
+        let exactRule = try XCTUnwrap(readback.firstIndex { $0.kind == "rule" && $0.status == 200 && $0.authorized })
+        let schedule = try XCTUnwrap(readback.firstIndex { $0.kind == "timer-list" && $0.status == 200 && $0.authorized })
+        XCTAssertLessThan(exactRule, schedule)
+        XCTAssertTrue(readback.contains { $0.kind == "series-list" && $0.status == 200 && $0.authorized })
+
+        openTargetRule()
+        let reopenedEpisodes = app.buttons["dvr.series.episodes"].firstMatch
+        func assertShowsSelection(_ label: String, in picker: XCUIElement) {
+            XCTAssertTrue(picker.value as? String == label || picker.label.contains(label)
+                          || picker.staticTexts[label].exists, picker.debugDescription)
+        }
+        assertShowsSelection("New Episodes Only", in: reopenedEpisodes)
+        reveal(padding, in: app)
+        assertShowsSelection("2 minutes", in: padding)
+        tap(app.navigationBars["Series Settings"].buttons.firstMatch)
+        tap(seriesList.buttons.firstMatch)
+        openScheduled()
+        XCTAssertFalse(app.buttons["liveTV.schedule.\(repeated)"].firstMatch.exists)
+        let final = try await receipt()
+        XCTAssertTrue(final.playback.isEmpty)
+        XCTAssertEqual(final.transactions.filter { $0.kind == "write" }.count, 2)
+    }
+
+    @MainActor
+    private func signIn(provider: String, address: String, extraArguments: [String] = [],
+                        username: String = "viewer", password: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"] + extraArguments
         app.launch()
-        for (field, text) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+        for (field, text) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username)] {
             reveal(field, in: app)
             tap(field)
             field.typeText(text)
@@ -1044,6 +1162,12 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
                 tap(app.buttons["Emby"])
             }
         }
+        if let password {
+            let input = app.secureTextFields["login.password"].firstMatch
+            reveal(input, in: app)
+            tap(input)
+            input.typeText(password)
+        }
         let signIn = app.buttons["login.signIn"]
         reveal(signIn, in: app)
         tap(signIn)
@@ -1052,10 +1176,10 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
     }
 
     @MainActor
-    private func openLiveTV(in app: XCUIApplication) {
+    private func openLiveTV(in app: XCUIApplication, usingLibrariesToolbar: Bool = false) {
         let tabBarLibraries = app.tabBars.buttons["Libraries"]
         let libraries = tabBarLibraries.exists ? tabBarLibraries : app.buttons["rectangle.stack"].firstMatch
-        let liveTV = app.buttons["Live TV"]
+        let liveTV = usingLibrariesToolbar ? app.navigationBars["Libraries"].buttons["Live TV"] : app.buttons["Live TV"]
         XCTAssertTrue(libraries.waitForExistence(timeout: 10), app.debugDescription)
         for _ in 0..<3 {
             if liveTV.exists { break }

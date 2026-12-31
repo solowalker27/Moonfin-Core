@@ -129,6 +129,24 @@ extension LiveTVClient {
         }
     }
 
+    @MainActor
+    func confirmStandaloneSeriesRecording(_ timerID: String, original: SeriesRecordingSettings,
+                                          draft: SeriesRecordingSettings, isCurrent: () -> Bool) async throws {
+        func requireCurrent() throws {
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+        }
+
+        try requireCurrent()
+        var confirmed = try await seriesRecordingFields(timerID, exactResponse: true)
+        try requireCurrent()
+        guard try !draft.applyingChanges(from: original, to: &confirmed, provider: session.kind) else {
+            throw LiveTVStandaloneGuideSeries.Failure.editNotConfirmed
+        }
+        _ = try await timers()
+        try requireCurrent()
+    }
+
     func seriesRecordingRequest(_ timerID: String) throws -> URLRequest {
         guard !timerID.isEmpty else { throw MediaServerError.invalidResponse }
         return try MediaServer(session: session).request(path: ["LiveTv", "SeriesTimers", timerID])

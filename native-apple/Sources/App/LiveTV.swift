@@ -965,6 +965,16 @@ struct LiveTVDestinationView: View {
     let client: LiveTVClient
     var authorizesFilteredChannelWatch: (() -> Bool)? = nil
     let play: (_ item: LiveTVItem, _ isLive: Bool, _ resumeTicks: Int64) -> Void
+    @State private var confirmedSeriesEdit: UUID?
+
+    private var seriesEditAuthority: (() -> Bool)? {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone, client.session.kind == .jellyfin {
+            return authorizesFilteredChannelWatch
+        }
+        #endif
+        return nil
+    }
 
     var body: some View {
         let playRecording = { (item: LiveTVItem, resumeTicks: Int64) in play(item, false, resumeTicks) }
@@ -979,10 +989,15 @@ struct LiveTVDestinationView: View {
         case .schedule:
             LiveTVScheduleView(client: client)
         case .series:
-            LiveTVList(title: "Series Recordings", empty: "No Series Recordings", load: client.seriesTimers) {
-                EmptyView()
+            LiveTVList(title: "Series Recordings", empty: "No Series Recordings", load: client.seriesTimers,
+                       reloadID: confirmedSeriesEdit) {
+                if confirmedSeriesEdit != nil {
+                    Label(LiveTVSeriesRecordingView.confirmedSaveMessage, systemImage: "checkmark.circle")
+                }
             } row: { timer in
-                SeriesRecordingTimerRow(client: client, timer: timer)
+                SeriesRecordingTimerRow(client: client, timer: timer, authorizesSeriesEdit: seriesEditAuthority) {
+                    confirmedSeriesEdit = UUID()
+                }
             }
         }
     }
@@ -1049,6 +1064,7 @@ struct LiveTVList<Item: Identifiable, Header: View, Row: View>: View {
     let title: String
     let empty: String
     let load: () async throws -> [Item]
+    var reloadID: UUID? = nil
     @ViewBuilder let header: () -> Header
     @ViewBuilder let row: (Item) -> Row
     @State private var loaded: [Item]?
@@ -1072,8 +1088,8 @@ struct LiveTVList<Item: Identifiable, Header: View, Row: View>: View {
             }
         }
         .navigationTitle(title)
-        .task {
-            if loaded == nil { await reload() }
+        .task(id: reloadID) {
+            if loaded == nil || reloadID != nil { await reload() }
         }
         #if os(iOS)
         .refreshable { await reload() }
@@ -1778,15 +1794,35 @@ struct LiveTVProgramView: View {
 private struct SeriesRecordingTimerRow: View {
     let client: LiveTVClient
     let timer: LiveTVItem
+    let authorizesSeriesEdit: (() -> Bool)?
+    let didConfirmEdit: () -> Void
     @State private var cancelled = false
 
     var body: some View {
         if !cancelled {
             NavigationLink {
-                LiveTVSeriesRecordingView(client: client, timerID: timer.id, name: timer.name, onCancelled: { cancelled = true })
+                editor
             } label: {
                 Label(timer.name, systemImage: "calendar.badge.clock")
             }
+            .accessibilityIdentifier("dvr.series.rule.\(timer.id)")
         }
+    }
+
+    private var editor: LiveTVSeriesRecordingView {
+        var view = LiveTVSeriesRecordingView(client: client, timerID: timer.id, name: timer.name, onCancelled: { cancelled = true })
+        guard let authorizesSeriesEdit else { return view }
+        let isCurrent = { !cancelled && authorizesSeriesEdit() }
+        view.requiresExactResponses = true
+        view.beforeSaving = {
+            guard isCurrent() else { throw CancellationError() }
+            try await client.requireScheduledRecordingManagement()
+            guard isCurrent() else { throw CancellationError() }
+        }
+        view.onSaved = { original, draft in
+            try await client.confirmStandaloneSeriesRecording(timer.id, original: original, draft: draft, isCurrent: isCurrent)
+            didConfirmEdit()
+        }
+        return view
     }
 }

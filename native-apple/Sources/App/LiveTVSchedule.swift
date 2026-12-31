@@ -804,7 +804,7 @@ extension LiveTVClient {
         try requireCurrent()
     }
 
-    private func requireScheduledRecordingManagement() async throws {
+    func requireScheduledRecordingManagement() async throws {
         let accountPath = session.kind == .emby ? session.userID : "Me"
         let request = try MediaServer(session: session).request(path: ["Users", accountPath])
         let response = try await scheduleResponse(for: request)
