@@ -6166,6 +6166,147 @@ final class MoonfinUITests: XCTestCase {
         print("Apple TV stock Jellyfin remote Search Back restored the latest query, exact interrupted library Details and Siri return card, then retired the origin on GoHome.")
     }
 
+    // Pinned session_remote_command_test.dart requires both destinations to leave an idle TV overlay.
+    @MainActor
+    func testStockJellyfinAppleTVRemoteDestinationsRetireIdleBrowsingOverlays() async throws {
+        struct Stock: Decodable {
+            let movie: String
+            let series: String
+            let synopsis: String
+        }
+        struct Receipt: Decodable {
+            let receiverReady: Bool
+            let accepted: [String]
+            let receiverPlaying: Bool
+            let unexpectedTargetAttempts: Int
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_REMOTE_SEARCH_RETURN_"
+        guard environment[prefix + "DISMISS_OVERLAYS"] == "1",
+              let address = environment[prefix + "CONTROL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let encoded = environment[prefix + "STOCK"] else {
+            throw XCTSkip("Run the ordinary same-viewer stock Jellyfin remote workflow with --dismiss-overlays.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(encoded.utf8))
+        var actions: [String] = []
+        func receive(_ action: String? = nil) async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: action.map { "fixture/" + $0 } ?? "fixture/state"))
+            if action != nil { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func command(_ action: String) async throws {
+            actions.append(action)
+            let state = try await receive(action)
+            XCTAssertEqual(state.accepted, actions)
+            XCTAssertTrue(state.receiverReady && !state.receiverPlaying && state.unexpectedTargetAttempts == 0)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-receiveMediaServerRemoteControl", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let remote = XCUIRemote.shared
+        let home = app.navigationBars["Home"].firstMatch
+        let homeTab = app.tabBars.buttons["Home"].firstMatch
+        let account = home.buttons["Switch or Add Account"].firstMatch
+        let watchTogether = home.buttons["Watch Together"].firstMatch
+        let chooser = app.navigationBars["Connect to a Server"].firstMatch
+        let searchTab = app.tabBars.buttons["Search"].firstMatch
+        let search = app.searchFields.firstMatch
+        let keyboard = app.keyboards.firstMatch
+        let movie = app.buttons["catalog.item." + stock.movie].firstMatch
+        let series = app.buttons["catalog.item." + stock.series].firstMatch
+        let details = app.navigationBars["Details"].firstMatch
+        let synopsis = app.staticTexts[stock.synopsis].firstMatch
+
+        func openAccount() {
+            XCTAssertTrue(account.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<8 where !account.hasFocus {
+                if watchTogether.hasFocus {
+                    remote.press(.left)
+                } else if homeTab.hasFocus {
+                    remote.press(.down)
+                } else {
+                    remote.press(.up)
+                }
+            }
+            XCTAssertTrue(account.hasFocus, app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(chooser.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func expectHome() {
+            XCTAssertTrue(chooser.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(home.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(search.waitForNonExistence(timeout: 8) && !details.exists, app.debugDescription)
+        }
+        func selectResult(_ result: XCUIElement, query: String) {
+            XCTAssertTrue(chooser.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(search.waitForExistence(timeout: 8) && result.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual((search.value as? String)?.components(separatedBy: ", ").first, query)
+            if keyboard.exists && !searchTab.hasFocus && !result.hasFocus {
+                remote.press(.menu)
+                XCTAssertTrue(searchTab.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            }
+            for _ in 0..<8 where !result.hasFocus { remote.press(.down) }
+            XCTAssertTrue(result.hasFocus, app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func notice(_ title: String) -> XCUIElement { app.alerts[title].firstMatch }
+
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        var registered = try await receive()
+        let deadline = ContinuousClock.now + .seconds(14)
+        while !registered.receiverReady, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(180))
+            registered = try await receive()
+        }
+        XCTAssertTrue(registered.receiverReady && registered.accepted.isEmpty && !registered.receiverPlaying)
+
+        openAccount()
+        try await command("go-home")
+        expectHome()
+        openAccount()
+        try await command("begin-account-search")
+        try await command("account-series")
+        selectResult(series, query: "station")
+        XCTAssertTrue(app.staticTexts["Quartz Station"].firstMatch.exists, app.debugDescription)
+
+        try await command("notice-before-home")
+        let homeNotice = notice("Home fixture notice")
+        XCTAssertTrue(homeNotice.waitForExistence(timeout: 8), app.debugDescription)
+        try await command("go-home")
+        XCTAssertTrue(homeNotice.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectHome()
+        openAccount()
+        remote.press(.menu)
+        expectHome()
+        XCTAssertTrue(account.hasFocus, app.debugDescription)
+
+        try await command("notice-before-search")
+        let searchNotice = notice("Search fixture notice")
+        XCTAssertTrue(searchNotice.waitForExistence(timeout: 8), app.debugDescription)
+        try await command("begin-message-search")
+        try await command("message-movie")
+        XCTAssertTrue(searchNotice.waitForNonExistence(timeout: 8), app.debugDescription)
+        selectResult(movie, query: "aperture")
+        XCTAssertTrue(synopsis.exists, app.debugDescription)
+
+        try await command("notice-at-details")
+        let detailsNotice = notice("Details fixture notice")
+        XCTAssertTrue(detailsNotice.waitForExistence(timeout: 8), app.debugDescription)
+        try await command("back")
+        XCTAssertTrue(detailsNotice.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(details.exists && synopsis.exists, "Companion Back should only dismiss the current notice.")
+        try await command("back")
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8) && movie.exists, app.debugDescription)
+        XCTAssertEqual((search.value as? String)?.components(separatedBy: ", ").first, "aperture")
+    }
+
     @MainActor
     // Translates the visible lifecycle in the reference's tv_keyboard_back_test.dart.
     func testStockJellyfinAppleTVKeyboardBackPreservesNewerRemoteSearch() async throws {

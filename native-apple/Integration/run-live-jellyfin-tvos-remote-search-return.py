@@ -19,6 +19,8 @@ DEVICE = SEARCH["KEYBOARD_DEVICE"]
 SENDER_DEVICE = "moonfin-fixture-remote-search-return-sender"
 TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
         "testStockJellyfinAppleTVRemoteSearchBackRestoresInterruptedLibraryDetails")
+OVERLAY_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                "testStockJellyfinAppleTVRemoteDestinationsRetireIdleBrowsingOverlays")
 COMMANDS = {
     "begin-old": ("GoToSearch", {"MoonfinInputId": "owned-remote-original"}),
     "old-movie": ("SendString", {"String": "aperture", "MoonfinInputId": "owned-remote-original", "MoonfinRevision": "1"}),
@@ -33,6 +35,19 @@ COMMANDS = {
     "go-home": ("GoHome", {}),
     "begin-from-home": ("GoToSearch", {"MoonfinInputId": "owned-remote-home"}),
     "from-home-search": ("SendString", {"String": "station", "MoonfinInputId": "owned-remote-home", "MoonfinRevision": "1"}),
+}
+
+
+OVERLAY_COMMANDS = {
+    "go-home": ("GoHome", {}),
+    "begin-account-search": ("GoToSearch", {"MoonfinInputId": "owned-account-overlay"}),
+    "account-series": ("SendString", {"String": "station", "MoonfinInputId": "owned-account-overlay", "MoonfinRevision": "1"}),
+    "notice-before-home": ("DisplayMessage", {"Header": "Home fixture notice", "Text": "An owned viewing companion."}),
+    "notice-before-search": ("DisplayMessage", {"Header": "Search fixture notice", "Text": "An owned viewing companion."}),
+    "begin-message-search": ("GoToSearch", {"MoonfinInputId": "owned-search-overlay"}),
+    "message-movie": ("SendString", {"String": "aperture", "MoonfinInputId": "owned-search-overlay", "MoonfinRevision": "1"}),
+    "notice-at-details": ("DisplayMessage", {"Header": "Details fixture notice", "Text": "An owned viewing companion."}),
+    "back": ("Back", {}),
 }
 
 
@@ -69,7 +84,7 @@ class LocalController(BaseHTTPRequestHandler):
 
     def receiver(self):
         server = self.server
-        required = {name for name, arguments in COMMANDS.values()}
+        required = {name for name, _ in server.commands.values()}
         models = server.sender.request("/Sessions?" + urlencode({"controllableByUserId": server.stock["viewer"]}))
         matches = [item for item in models if item.get("DeviceId") == DEVICE and item.get("UserId") == server.stock["viewer"]]
         if len(matches) != 1:
@@ -97,14 +112,14 @@ class LocalController(BaseHTTPRequestHandler):
         if not self.path.startswith("/fixture/") or self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key:
             return self.reply(404, {})
         action = self.path.removeprefix("/fixture/")
-        if action not in COMMANDS:
+        if action not in server.commands:
             return self.reply(404, {})
         with server.lock:
             receiver = self.receiver()
             if receiver is None or not receiver.get("Id") or receiver.get("NowPlayingItem"):
                 server.invalid += 1
                 return self.reply(409, self.state(receiver))
-            name, arguments = COMMANDS[action]
+            name, arguments = server.commands[action]
             data = server.sender.request(f"/Sessions/{receiver['Id']}/Command", "POST",
                                          {"Name": name, "Arguments": arguments})
             assert data == b""
@@ -119,7 +134,9 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--dismiss-overlays", action="store_true", help="Verify only the idle companion Home and Search overlay workflow.")
     args = parser.parse_args()
+    method = OVERLAY_TEST if args.dismiss_overlays else TEST
     with TemporaryDirectory(prefix="moonfin-stock-tv-remote-search-return-") as temporary:
         root = Path(temporary)
         for part in ("media", "config", "cache"):
@@ -139,6 +156,7 @@ def main():
             with ThreadingHTTPServer(("127.0.0.1", 0), LocalController) as control:
                 print(f"Remote Search return fixture controllerPort={control.server_port}", flush=True)
                 control.sender, control.stock = sender, stock
+                control.commands = OVERLAY_COMMANDS if args.dismiss_overlays else COMMANDS
                 control.fixture_key = secrets.token_urlsafe(24)
                 control.lock, control.events, control.invalid = Lock(), [], 0
                 thread = Thread(target=control.serve_forever, daemon=True)
@@ -152,6 +170,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_REMOTE_SEARCH_RETURN_KEY": control.fixture_key,
                     "TEST_RUNNER_MOONFIN_TV_REMOTE_SEARCH_RETURN_STOCK": json.dumps(stock),
                 })
+                if args.dismiss_overlays:
+                    environment["TEST_RUNNER_MOONFIN_TV_REMOTE_SEARCH_RETURN_DISMISS_OVERLAYS"] = "1"
                 unchanged = False
                 try:
                     result = subprocess.run([
@@ -159,7 +179,7 @@ def main():
                         "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data.resolve()),
                         "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
                         "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + SEARCH["HOST_TEST"], "-only-testing:" + TEST,
+                        "-only-testing:" + SEARCH["HOST_TEST"], "-only-testing:" + method,
                     ], env=environment).returncode
                     unchanged = before == readback()
                     if result == 0:

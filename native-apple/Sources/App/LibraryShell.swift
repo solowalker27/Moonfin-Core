@@ -1832,6 +1832,9 @@ struct MoonfinLibraryShell: View {
         guard syncPlay?.group == nil, watchParties?.playbackSelection == nil else { return }
         switch command {
         case .home:
+            #if os(tvOS)
+            dismissIdleJellyfinRemoteNavigationOverlays()
+            #endif
             remoteActivity = UUID()
             playback = nil
             remoteSearchInput = nil
@@ -1873,6 +1876,12 @@ struct MoonfinLibraryShell: View {
     }
 
     #if os(tvOS)
+    private func dismissIdleJellyfinRemoteNavigationOverlays() {
+        guard playback == nil, let session, session.kind == .jellyfin, accounts.active == session else { return }
+        remoteNotice = nil
+        if selectedTab == .home { showHomeAccounts = false }
+    }
+
     private func returnFromTVRemoteSearch() -> Bool {
         guard selectedTab == .search, remoteSearchInput != nil, let origin = tvRemoteSearchReturn else { return false }
         tvRemoteSearchReturn = nil
@@ -1886,6 +1895,7 @@ struct MoonfinLibraryShell: View {
 
     private func openRemoteSearch(_ input: RemoteSearchInput) {
         #if os(tvOS)
+        dismissIdleJellyfinRemoteNavigationOverlays()
         if selectedTab != .search {
             tvRemoteSearchReturn = nil
             if selectedTab == .libraries, playback == nil, quickLook == nil,
