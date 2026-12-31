@@ -1,4 +1,8 @@
+import CoreFoundation
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 enum ReleaseCalendarWeekStart: String, Codable, CaseIterable, Identifiable {
     case locale, sunday, monday
@@ -32,6 +36,36 @@ enum ReleaseCalendarWeekStart: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct ReleaseCalendarViewPreferences: Codable, Equatable {
+    var display = ReleaseCalendarDisplay.agenda
+    var scope = ReleaseCalendarScope.everything
+    var spoilerSafe = false
+    var includeUnmonitored = false
+
+    @MainActor
+    static func applies(to session: ServerSession) -> Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && session.kind == .jellyfin
+        #else
+        false
+        #endif
+    }
+
+    static func legacyValues(_ values: [String: Any]) -> Self? {
+        func boolean(_ key: String) -> Bool? {
+            guard let value = values[key] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+            return value.boolValue
+        }
+        let display = (values["calendarDisplay"] as? String).flatMap(ReleaseCalendarDisplay.init(rawValue:))
+        let scope = (values["calendarScope"] as? String).flatMap(ReleaseCalendarScope.init(rawValue:))
+        let spoilers = boolean("calendarSpoilerSafe")
+        let unmonitored = boolean("calendarIncludeUnmonitored")
+        guard display != nil || scope != nil || spoilers != nil || unmonitored != nil else { return nil }
+        return .init(display: display ?? .agenda, scope: scope ?? .everything,
+                     spoilerSafe: spoilers ?? false, includeUnmonitored: unmonitored ?? false)
+    }
+}
+
 struct ReleaseCalendarPreferences {
     static let storageKey = "releaseCalendarPreferencesByAccount"
 
@@ -48,6 +82,7 @@ struct ReleaseCalendarPreferences {
         var selectionAction = ReleaseCalendarSelectionAction.details
         var offersRequests = true
         var offersReminders = true
+        var viewPreferences: ReleaseCalendarViewPreferences?
 
         init() {}
 
@@ -65,6 +100,7 @@ struct ReleaseCalendarPreferences {
             selectionAction = (try? values.decode(ReleaseCalendarSelectionAction.self, forKey: .selectionAction)) ?? selectionAction
             offersRequests = try values.decodeIfPresent(Bool.self, forKey: .offersRequests) ?? offersRequests
             offersReminders = try values.decodeIfPresent(Bool.self, forKey: .offersReminders) ?? offersReminders
+            viewPreferences = try? values.decode(ReleaseCalendarViewPreferences.self, forKey: .viewPreferences)
         }
 
         func allowsNavigation(available: Bool, allowed: Bool) -> Bool {
@@ -95,6 +131,14 @@ struct ReleaseCalendarPreferences {
     var data: Data { (try? JSONEncoder().encode(saved)) ?? Data() }
 
     func options(accountID: String) -> Options { saved[accountID] ?? Options() }
+
+    mutating func adoptLegacyViewPreferences(_ previous: ReleaseCalendarViewPreferences, accountID: String) -> Bool {
+        var current = options(accountID: accountID)
+        guard current.viewPreferences == nil else { return false }
+        current.viewPreferences = previous
+        save(current, accountID: accountID)
+        return true
+    }
 
     mutating func save(_ options: Options, accountID: String) {
         saved[accountID] = options

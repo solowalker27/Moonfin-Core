@@ -33690,6 +33690,144 @@
         }
       }
     },
+    "Calendar View Settings Already Up to Date": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderansichten sind bereits aktuell"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las vistas del calendario ya están actualizadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les vues du calendrier sont déjà à jour"
+          }
+        }
+      }
+    },
+    "Calendar View Settings Could Not Be Imported": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderansichten konnten nicht importiert werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron importar las vistas del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible d’importer les vues du calendrier"
+          }
+        }
+      }
+    },
+    "Calendar View Settings Could Not Be Published": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderansichten konnten nicht veröffentlicht werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron publicar las vistas del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de publier les vues du calendrier"
+          }
+        }
+      }
+    },
+    "Calendar View Settings Imported": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderansichten importiert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vistas del calendario importadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vues du calendrier importées"
+          }
+        }
+      }
+    },
+    "Calendar View Settings Published": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderansichten veröffentlicht"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vistas del calendario publicadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vues du calendrier publiées"
+          }
+        }
+      }
+    },
+    "Calendar Views Sync": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderansichten synchronisieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizar vistas del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synchroniser les vues du calendrier"
+          }
+        }
+      }
+    },
     "Canada": {
       "extractionState": "manual",
       "localizations": {
@@ -101039,6 +101177,29 @@
         }
       }
     },
+    "Import Calendar View Settings from Moonbase": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderansichten aus Moonbase importieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar las vistas del calendario desde Moonbase"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importer les vues du calendrier depuis Moonbase"
+          }
+        }
+      }
+    },
     "Import Upcoming Releases Merge from Moonbase": {
       "extractionState": "manual",
       "localizations": {
@@ -134180,6 +134341,29 @@
         }
       }
     },
+    "No Saved Calendar View Settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine Kalenderansichten gespeichert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay vistas del calendario guardadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucune vue du calendrier enregistrée"
+          }
+        }
+      }
+    },
     "No Saved Upcoming Releases Merge Setting": {
       "extractionState": "manual",
       "localizations": {
@@ -161073,6 +161257,29 @@
         }
       }
     },
+    "Publish Calendar View Settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderansichten veröffentlichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publicar las vistas del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publier les vues du calendrier"
+          }
+        }
+      }
+    },
     "Publish Upcoming Releases Merge": {
       "extractionState": "manual",
       "localizations": {
@@ -185966,6 +186173,29 @@
         }
       }
     },
+    "Review and Publish Calendar View Settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderansichten prüfen und veröffentlichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisar y publicar las vistas del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier et publier les vues du calendrier"
+          }
+        }
+      }
+    },
     "Review and Publish Upcoming Releases Merge": {
       "extractionState": "manual",
       "localizations": {
@@ -188902,6 +189132,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存済みのカレンダーフィルターが異なります。もう一度確認してください。"
+          }
+        }
+      }
+    },
+    "Saved Calendar View Settings Differ. Review Again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gespeicherte Kalenderansichten weichen ab. Erneut prüfen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las vistas guardadas del calendario son distintas. Revísalas de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les vues du calendrier enregistrées diffèrent. Vérifiez-les à nouveau."
           }
         }
       }
@@ -246137,6 +246390,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "上傳圖片"
+          }
+        }
+      }
+    },
+    "Use Previous Calendar Views on This Device": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Frühere Kalenderansichten auf diesem Gerät verwenden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar las vistas anteriores del calendario de este dispositivo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utiliser les anciennes vues du calendrier sur cet appareil"
           }
         }
       }

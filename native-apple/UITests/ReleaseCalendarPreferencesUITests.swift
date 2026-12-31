@@ -5,6 +5,241 @@ import UIKit
 
 final class ReleaseCalendarPreferencesUITests: XCTestCase {
     @MainActor
+    func testSignedIPhoneCalendarViewsMigrateOnlyByChoiceAndTransferForTheExactViewer() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_CALENDAR_VIEWS_"
+        guard let address = env[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let user = env[prefix + "USER"], let password = env[prefix + "PASSWORD"],
+              let peer = env[prefix + "PEER"], let peerPassword = env[prefix + "PEER_PASSWORD"],
+              let key = env[prefix + "KEY"] else { throw XCTSkip("Run with the installed Moonbase Calendar views fixture.") }
+        struct Receipt: Decodable {
+            let attempts, accepted, unexpectedWrites, wrongViewer, appWrites: Int
+            let exactMobileValues, peerProfilesUnchanged, peerUnchangedAfterOwnerWrite: Bool
+            let globalAndTVPreserved, unrelatedPreserved: Bool
+            let readsAfterLoss: [String]
+            let ownerHomeUnmonitored, ownerCalendarUnmonitored, peerCalendarMonitored, ownerProgress: Bool
+        }
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focus(_ control: XCUIElement, towardsTop: Bool = false) {
+            for attempt in 0..<10 {
+                if control.isHittable { return }
+                if (attempt < 5) == towardsTop { app.swipeDown() }
+                else { app.swipeUp() }
+            }
+            XCTFail("Could not reach \(control.identifier). \(app.debugDescription)")
+        }
+
+        func tap(_ control: XCUIElement, towardsTop: Bool = false) {
+            focus(control, towardsTop: towardsTop)
+            control.tap()
+        }
+
+        func tab(_ name: String) {
+            let target = app.tabBars.buttons[name].firstMatch
+            let collapsed = app.tabBars.buttons.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+            for _ in 0..<5 {
+                if target.isHittable { break }
+                if collapsed.exists && collapsed.isHittable { collapsed.tap() }
+                else { app.swipeDown() }
+            }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+        }
+
+        func login(_ name: String, password: String) {
+            for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], name),
+                                   (app.secureTextFields["login.password"], password)] {
+                tap(field)
+                field.typeText(value)
+            }
+            tap(app.buttons["login.signIn"])
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+            let prompt = app.sheets["Save Password?"].firstMatch
+            let notNow = prompt.buttons["Not Now"].firstMatch
+            if notNow.waitForExistence(timeout: 4) {
+                notNow.tap()
+                if !prompt.waitForNonExistence(timeout: 2), notNow.isHittable {
+                    notNow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                }
+                XCTAssertTrue(prompt.waitForNonExistence(timeout: 5), app.debugDescription)
+            }
+        }
+
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/calendar-views/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let settings = app.navigationBars["Calendar Settings"]
+        let calendar = app.navigationBars["Release Calendar"]
+        let normalCalendar = app.buttons["home.release-calendar"].firstMatch
+        let adopt = app.buttons["calendar.preferences.adopt-legacy-views"].firstMatch
+        let options = app.buttons["calendar.options"].firstMatch
+        let countdown = app.staticTexts["calendar.countdown.timer"].firstMatch
+        let weekday = app.staticTexts["calendar.weekday.0"].firstMatch
+        let followed = app.buttons["calendar.release.sonarr:901"].firstMatch
+        let unfollowed = app.buttons["calendar.release.sonarr:902"].firstMatch
+        let spoiler = app.staticTexts["Fixture episode plot twist"].firstMatch
+        let homeFollowed = app.buttons["home.calendar.release.sonarr:901"].firstMatch
+        let homeUnmonitored = app.buttons["home.calendar.release.sonarr:903"].firstMatch
+        let switcher = app.buttons["Switch or Add Account"].firstMatch
+        let verify = app.buttons["calendar.preferences.verify-publish"].firstMatch
+
+        func showSettings() {
+            tab("Settings")
+            tap(app.buttons["settings.release-calendar"].firstMatch)
+            XCTAssertTrue(settings.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func close(_ bar: XCUIElement) { tap(bar.buttons["BackButton"].firstMatch, towardsTop: true) }
+        func showCalendar() {
+            tab("Home")
+            tap(normalCalendar, towardsTop: true)
+            XCTAssertTrue(calendar.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func layout(_ title: String) {
+            tap(options, towardsTop: true)
+            tap(app.buttons["Calendar Layout"].firstMatch)
+            tap(app.buttons[title].firstMatch)
+        }
+        func homeReleaseRail() -> XCUIElement {
+            let rails = app.scrollViews.containing(.button, identifier: homeFollowed.identifier)
+            return rails.allElementsBoundByIndex.min { $0.frame.height < $1.frame.height } ?? rails.firstMatch
+        }
+        func status(_ title: String) {
+            let notice = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                "calendar.preferences.import-status", title)).firstMatch
+            for attempt in 0..<8 {
+                if notice.waitForExistence(timeout: 2) { break }
+                if attempt < 4 { app.swipeDown() } else { app.swipeUp() }
+            }
+            XCTAssertTrue(notice.exists, app.debugDescription)
+        }
+
+        login(user, password: password)
+        showCalendar()
+        XCTAssertTrue(followed.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(unfollowed.exists && spoiler.exists)
+        XCTAssertFalse(countdown.exists)
+        close(calendar)
+        showSettings()
+        tap(adopt)
+        XCTAssertFalse(adopt.exists)
+        close(settings)
+        showCalendar()
+        XCTAssertTrue(countdown.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(spoiler.exists)
+        close(calendar)
+
+        tab("Home")
+        tap(app.buttons["home.options"].firstMatch, towardsTop: true)
+        tap(app.buttons["Edit Home"].firstMatch)
+        let upcoming = app.switches["home.row.calendar:shows"].firstMatch
+        focus(upcoming)
+        tap(upcoming.switches.firstMatch)
+        tap(app.buttons["Done"].firstMatch)
+        focus(homeFollowed)
+        let releaseRow = homeReleaseRail()
+        if !homeUnmonitored.exists && releaseRow.exists {
+            releaseRow.swipeLeft()
+            XCTAssertTrue(homeUnmonitored.exists, app.debugDescription)
+            releaseRow.swipeRight()
+        } else {
+            XCTAssertTrue(homeUnmonitored.exists, app.debugDescription)
+        }
+        tap(homeFollowed)
+        let details = app.navigationBars["Fixture Followed Series"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Private authored overview"].exists)
+        close(details)
+        let seeAll = app.buttons["home.calendar.all.calendar:shows"].firstMatch
+        let row = homeReleaseRail()
+        XCTAssertTrue(row.exists, app.debugDescription)
+        func seeAllIsVisible() -> Bool {
+            guard seeAll.exists else { return false }
+            let frame = seeAll.frame
+            return !frame.isEmpty && row.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+        }
+        for _ in 0..<5 where !seeAllIsVisible() { row.swipeLeft() }
+        XCTAssertTrue(seeAllIsVisible(), app.debugDescription)
+        seeAll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(weekday.waitForExistence(timeout: 8), app.debugDescription)
+        layout("Agenda")
+        XCTAssertTrue(followed.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(unfollowed.exists || spoiler.exists)
+        close(calendar)
+        showCalendar()
+        XCTAssertTrue(countdown.waitForExistence(timeout: 8), app.debugDescription)
+        close(calendar)
+
+        tab("Settings")
+        tap(switcher, towardsTop: true)
+        if app.buttons["Add Account"].firstMatch.waitForExistence(timeout: 2) { app.buttons["Add Account"].firstMatch.tap() }
+        login(peer, password: peerPassword)
+        showCalendar()
+        XCTAssertTrue(unfollowed.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(spoiler.exists)
+        XCTAssertFalse(countdown.exists)
+        close(calendar)
+        tab("Settings")
+        tap(switcher, towardsTop: true)
+        let prior = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", user)).firstMatch
+        tap(prior)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        showCalendar()
+        XCTAssertTrue(countdown.waitForExistence(timeout: 8), app.debugDescription)
+        close(calendar)
+
+        showSettings()
+        tap(app.buttons["calendar.preferences.calendar-views-sync"].firstMatch)
+        tap(app.buttons["Import Calendar View Settings from Moonbase"].firstMatch)
+        status("Calendar View Settings Imported")
+        close(settings)
+        showCalendar()
+        layout("Month Grid")
+        XCTAssertTrue(weekday.waitForExistence(timeout: 8), app.debugDescription)
+        tap(options, towardsTop: true)
+        tap(app.buttons["Spoiler Safe"].firstMatch)
+        close(calendar)
+        showSettings()
+        tap(app.buttons["calendar.preferences.calendar-views-sync"].firstMatch)
+        tap(app.buttons["Review and Publish Calendar View Settings"].firstMatch)
+        let review = app.navigationBars["Publish Calendar View Settings"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any)["calendar.publish.review.views.spoilers"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["calendar.publish.review.views.unmonitored"].firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["calendar.publish.review.views.style"].firstMatch.exists)
+        tap(review.buttons["Publish"].firstMatch)
+        status("Calendar Publish Needs Verification")
+        close(settings)
+        showSettings()
+        tap(verify)
+        status("Calendar View Settings Published")
+        let verified = try await receipt()
+        XCTAssertEqual(verified.attempts, 1)
+        XCTAssertEqual(verified.accepted, 1)
+        XCTAssertTrue(verified.exactMobileValues, "The exact two reviewed fields were saved.")
+        XCTAssertTrue(verified.peerProfilesUnchanged, "The peer’s saved profiles are unchanged throughout the workflow.")
+        XCTAssertTrue(verified.peerUnchangedAfterOwnerWrite, "The exact peer response is unchanged by the owner’s save.")
+        XCTAssertTrue(verified.globalAndTVPreserved, "Global, Desktop, and TV profiles are unchanged.")
+        XCTAssertTrue(verified.unrelatedPreserved, "Every other saved Mobile setting is unchanged.")
+        XCTAssertTrue(verified.ownerHomeUnmonitored && verified.ownerCalendarUnmonitored && verified.peerCalendarMonitored && verified.ownerProgress)
+        XCTAssertTrue(verified.readsAfterLoss.contains("/Moonfin/Settings/Resolved/mobile"))
+        XCTAssertEqual(verified.unexpectedWrites + verified.wrongViewer + verified.appWrites, 0)
+        close(settings)
+        showCalendar()
+        XCTAssertTrue(weekday.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
     func testSignedIPhoneUpcomingMergeRequiresBothRowsAndPublishesOnlyTheMergeFlag() async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_UPCOMING_MERGE_"

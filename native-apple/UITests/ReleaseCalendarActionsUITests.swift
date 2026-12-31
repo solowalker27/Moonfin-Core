@@ -55,6 +55,12 @@ final class ReleaseCalendarActionsUITests: XCTestCase {
         options.tap()
         app.buttons["Calendar Layout"].tap()
         app.buttons["Agenda"].tap()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            options.tap()
+            tap(app.buttons["Spoiler Safe"])
+            options.tap()
+            tap(app.buttons["Include Unmonitored"])
+        }
 
         let ready = app.buttons["calendar.release.radarr:101:digital"]
         XCTAssertTrue(ready.waitForExistence(timeout: 8), app.debugDescription)
@@ -68,9 +74,9 @@ final class ReleaseCalendarActionsUITests: XCTestCase {
         back(from: "Details")
         let baseline = try await receipt()["mediaRequests"] ?? 0
         play.tap()
-        let close = app.playerCloseControl
-        XCTAssertTrue(close.waitForExistence(timeout: 8), app.debugDescription)
         let manualStream = try await waitForStream(after: baseline)
+        let close = app.revealPlayerCloseControl()
+        XCTAssertTrue(close.waitForExistence(timeout: 8), app.debugDescription)
         close.tap()
         back(from: "Ready Film")
 
@@ -99,8 +105,8 @@ final class ReleaseCalendarActionsUITests: XCTestCase {
         app.buttons["Play"].tap()
         app.navigationBars["Calendar Settings"].buttons["Done"].tap()
         tap(ready)
-        XCTAssertTrue(close.waitForExistence(timeout: 8), app.debugDescription)
         _ = try await waitForStream(after: manualStream)
+        XCTAssertTrue(app.revealPlayerCloseControl().waitForExistence(timeout: 8), app.debugDescription)
         let final = try await receipt()
         XCTAssertGreaterThanOrEqual(final["verifiedItem"] ?? 0, 2)
         XCTAssertEqual(final["seerrMovie"], 1)

@@ -59,9 +59,17 @@ final class ReleaseCalendarCountdownUITests: XCTestCase {
         tap(app.buttons["login.signIn"])
         let libraries = app.tabBars.buttons["Libraries"].firstMatch
         XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
-        let notNow = app.sheets["Save Password?"].firstMatch.buttons["Not Now"].firstMatch
-        if notNow.waitForExistence(timeout: 3) { tap(notNow) }
-        tap(libraries)
+        let savePassword = app.sheets["Save Password?"].firstMatch
+        let notNow = savePassword.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 4) {
+            tap(notNow)
+            if !savePassword.waitForNonExistence(timeout: 2), notNow.isHittable {
+                notNow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(savePassword.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+        chooseCountdownInSettings(app)
+        selectCalendarTab("Libraries", in: app)
         let calendar = app.buttons["Release Calendar"].firstMatch
         XCTAssertTrue(calendar.waitForExistence(timeout: 12), app.debugDescription)
         tap(calendar)
@@ -195,7 +203,12 @@ final class ReleaseCalendarCountdownUITests: XCTestCase {
         XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
         let savePassword = app.sheets["Save Password?"].buttons["Not Now"]
         if savePassword.waitForExistence(timeout: 3) { savePassword.tap() }
-        libraries.tap()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            chooseCountdownInSettings(app)
+            selectCalendarTab("Libraries", in: app)
+        } else {
+            libraries.tap()
+        }
         let calendar = app.buttons["Release Calendar"]
         XCTAssertTrue(calendar.waitForExistence(timeout: 12), app.debugDescription)
         calendar.tap()
@@ -273,6 +286,33 @@ final class ReleaseCalendarCountdownUITests: XCTestCase {
         XCTAssertEqual(final.unscopedReads, 0)
         XCTAssertEqual(final.writes, 0)
         XCTAssertEqual(final.playback, 0)
+    }
+
+    @MainActor
+    private func selectCalendarTab(_ name: String, in app: XCUIApplication) {
+        let target = app.tabBars.buttons[name].firstMatch
+        let collapsed = app.tabBars.buttons.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+        for _ in 0..<5 {
+            if target.isHittable { break }
+            if collapsed.exists && collapsed.isHittable { collapsed.tap() }
+            else { app.swipeDown() }
+        }
+        XCTAssertTrue(target.isHittable, app.debugDescription)
+        target.tap()
+    }
+
+    @MainActor
+    private func chooseCountdownInSettings(_ app: XCUIApplication) {
+        selectCalendarTab("Settings", in: app)
+        let calendar = app.buttons["settings.release-calendar"].firstMatch
+        for _ in 0..<6 where !calendar.isHittable { app.swipeUp() }
+        XCTAssertTrue(calendar.isHittable, app.debugDescription)
+        calendar.tap()
+        let layout = app.buttons["calendar.preferences.preferred-layout"].firstMatch
+        XCTAssertTrue(layout.waitForExistence(timeout: 8), app.debugDescription)
+        layout.tap()
+        app.buttons["Countdown"].firstMatch.tap()
+        app.navigationBars["Calendar Settings"].buttons["BackButton"].firstMatch.tap()
     }
 
     @MainActor

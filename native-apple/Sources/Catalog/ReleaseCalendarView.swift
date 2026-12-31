@@ -74,7 +74,7 @@ struct ReleaseCalendarView: View {
     @State private var agendaPeriod = ReleaseCalendarAgendaPeriod.upcoming
     @State private var agendaDay = Date.now
     @State private var loadedAgendaQuery: Query?
-    @AppStorage("calendarDisplay") private var savedDisplay = ReleaseCalendarDisplay.agenda
+    @AppStorage("calendarDisplay") private var legacyDisplay = ReleaseCalendarDisplay.agenda
     @State private var loading = false
     @State private var error: String?
     @State private var retry = 0
@@ -82,9 +82,9 @@ struct ReleaseCalendarView: View {
     @State private var entriesRevision = 0
     @State private var completedProgressRevision: Int?
     @State private var progress: [String: ReleaseCalendarSeriesProgress] = [:]
-    @AppStorage("calendarScope") private var scope = ReleaseCalendarScope.everything
-    @AppStorage("calendarSpoilerSafe") private var spoilerSafe = false
-    @AppStorage("calendarIncludeUnmonitored") private var includeUnmonitored = false
+    @AppStorage("calendarScope") private var legacyScope = ReleaseCalendarScope.everything
+    @AppStorage("calendarSpoilerSafe") private var legacySpoilerSafe = false
+    @AppStorage("calendarIncludeUnmonitored") private var legacyIncludeUnmonitored = false
 
     #if os(tvOS)
     @Environment(\.catalogDetailDestination) private var tvAgendaDetails
@@ -114,6 +114,43 @@ struct ReleaseCalendarView: View {
     private var preferences: ReleaseCalendarPreferences.Options {
         ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID)
     }
+    private var usesViewerCalendarViews: Bool { ReleaseCalendarViewPreferences.applies(to: client.server.session) }
+
+    private var isExactViewer: Bool {
+        #if os(iOS)
+        agendaAccounts?.active == client.server.session
+        #else
+        false
+        #endif
+    }
+
+    private var viewPreferences: ReleaseCalendarViewPreferences {
+        if usesViewerCalendarViews {
+            guard isExactViewer else { return .init() }
+            return preferences.viewPreferences ?? .init()
+        }
+        return .init(display: legacyDisplay, scope: legacyScope, spoilerSafe: legacySpoilerSafe,
+                     includeUnmonitored: legacyIncludeUnmonitored)
+    }
+
+    private func viewBinding<Value>(_ keyPath: WritableKeyPath<ReleaseCalendarViewPreferences, Value>,
+                                    legacy: Binding<Value>) -> Binding<Value> {
+        Binding(get: { viewPreferences[keyPath: keyPath] }, set: { value in
+            if !usesViewerCalendarViews {
+                legacy.wrappedValue = value
+                return
+            }
+            guard isExactViewer else { return }
+            var saved = ReleaseCalendarPreferences(data: preferenceData)
+            var options = saved.options(accountID: accountID)
+            var view = options.viewPreferences ?? .init()
+            view[keyPath: keyPath] = value
+            options.viewPreferences = view
+            saved.save(options, accountID: accountID)
+            preferenceData = saved.data
+        })
+    }
+
     private var calendar: Calendar { preferences.weekStart.calendar(basedOn: userCalendar) }
     private var usesSavedLibraryFilter: Bool { ReleaseCalendarLibrarySelection.supports(client.server.session.kind) }
     private var calendarLibraries: [MediaItem] {
@@ -121,7 +158,7 @@ struct ReleaseCalendarView: View {
     }
 
     private var window: ReleaseCalendarWindow { ReleaseCalendarWindow(monthContaining: month, calendar: calendar) }
-    private var display: ReleaseCalendarDisplay { opensFullMonth ? (localDisplay ?? .month) : savedDisplay }
+    private var display: ReleaseCalendarDisplay { opensFullMonth ? (localDisplay ?? .month) : viewPreferences.display }
     private var showingMonth: Bool { display == .month }
     private var showsAgendaPeriods: Bool {
         #if os(iOS)
@@ -154,8 +191,8 @@ struct ReleaseCalendarView: View {
 
     private var effectiveFilter: ReleaseCalendarFilter {
         var current = filter
-        current.scope = scope
-        current.spoilerSafe = spoilerSafe
+        current.scope = viewPreferences.scope
+        current.spoilerSafe = viewPreferences.spoilerSafe
         current.showSpecials = preferences.showsSpecials
         if usesSavedLibraryFilter { current.libraryIDs = preferences.libraryIDs }
         let movieFormats = HomeLayout(data: layoutData).releaseCalendar(accountID: accountID).releases
@@ -180,7 +217,7 @@ struct ReleaseCalendarView: View {
         } else {
             dateRange = window
         }
-        return Query(window: dateRange, unmonitored: includeUnmonitored, retry: retry,
+        return Query(window: dateRange, unmonitored: viewPreferences.includeUnmonitored, retry: retry,
                      agendaOwner: showsAgendaPeriods ? client.server.session : nil)
     }
     private var progressQuery: ProgressQuery { ProgressQuery(enabled: effectiveFilter.requiresProgress, revision: entriesRevision) }
@@ -211,7 +248,7 @@ struct ReleaseCalendarView: View {
                             if opensFullMonth {
                                 localDisplay = choice
                             } else {
-                                savedDisplay = choice
+                                viewBinding(\.display, legacy: $legacyDisplay).wrappedValue = choice
                             }
                             if choice == .month, selectedDay == nil {
                                 let today = calendar.startOfDay(for: .now)
@@ -226,11 +263,12 @@ struct ReleaseCalendarView: View {
                         }
                     }
                 }
+                let scope = viewBinding(\.scope, legacy: $legacyScope)
                 Toggle("My Shows Only", isOn: Binding(
-                    get: { scope == .myShows },
-                    set: { scope = $0 ? .myShows : .everything }
+                    get: { scope.wrappedValue == .myShows },
+                    set: { scope.wrappedValue = $0 ? .myShows : .everything }
                 ))
-                Toggle("Spoiler Safe", isOn: $spoilerSafe)
+                Toggle("Spoiler Safe", isOn: viewBinding(\.spoilerSafe, legacy: $legacySpoilerSafe))
                 Toggle("Include Specials", isOn: Binding(
                     get: { preferences.showsSpecials },
                     set: { value in
@@ -241,7 +279,7 @@ struct ReleaseCalendarView: View {
                         preferenceData = stored.data
                     }
                 ))
-                Toggle("Include Unmonitored", isOn: $includeUnmonitored)
+                Toggle("Include Unmonitored", isOn: viewBinding(\.includeUnmonitored, legacy: $legacyIncludeUnmonitored))
                 Menu("Release Types") { ReleaseCalendarSourceSettings(accountID: accountID) }
                 Button("Calendar Settings", systemImage: "gearshape") { showsSettings = true }
                 if !calendarLibraries.isEmpty || (usesSavedLibraryFilter && !preferences.libraryIDs.isEmpty) {
@@ -1048,7 +1086,7 @@ struct ReleaseCalendarView: View {
     }
 
     private func hidesSpoilers(_ entry: ReleaseCalendarEntry) -> Bool {
-        ReleaseCalendarFilter(spoilerSafe: spoilerSafe).hidesSpoilers(entry, progress: progress)
+        ReleaseCalendarFilter(spoilerSafe: viewPreferences.spoilerSafe).hidesSpoilers(entry, progress: progress)
     }
 
     private func countdownShelf(_ entries: [ReleaseCalendarEntry], slot: ReleaseCalendarArtworkSlot, now: Date) -> some View {

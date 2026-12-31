@@ -1,6 +1,6 @@
 import Foundation
 
-enum ReleaseCalendarScope: String, CaseIterable, Identifiable {
+enum ReleaseCalendarScope: String, Codable, CaseIterable, Identifiable {
     case everything, myShows
 
     var id: Self { self }

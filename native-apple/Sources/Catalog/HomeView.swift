@@ -1035,8 +1035,15 @@ struct HomeView: View {
         gregorian.timeZone = calendar.timeZone
         let window = ReleaseCalendarWindow.countdown(containing: .now, calendar: gregorian,
                                                      configuration: .init(daysBack: 0, daysAhead: availability.countdown.daysAhead))
+        let viewOptions: ReleaseCalendarViewPreferences
+        if ReleaseCalendarViewPreferences.applies(to: context.session) {
+            viewOptions = ReleaseCalendarPreferences(data: calendarPreferencesData)
+                .options(accountID: context.session.accountID).viewPreferences ?? .init()
+        } else {
+            viewOptions = .init(spoilerSafe: hidesReleaseSpoilers, includeUnmonitored: includesUnmonitoredReleases)
+        }
         return ReleaseLoad(context: context, window: window, sources: sources,
-                           unmonitored: includesUnmonitoredReleases, hidesSpoilers: hidesReleaseSpoilers)
+                           unmonitored: viewOptions.includeUnmonitored, hidesSpoilers: viewOptions.spoilerSafe)
     }
 
     private func calendarEntries(in section: HomeReleaseSection) -> [ReleaseCalendarEntry] {

@@ -1126,6 +1126,9 @@ Run `python3 native-apple/Integration/run-live-jellyfin-iphone-upcoming-releases
 
 Run `python3 native-apple/Integration/run-live-jellyfin-iphone-upcoming-merge.py MOONBASE_ARCHIVE` with a required `--receipt` to probe inherited and explicit Mobile Merge values. Supply a dedicated iPhone simulator UDID plus fresh `--derived-data` and `--result-bundle` paths for the two focused checks. The signed flow uses authored movie and TV releases to exercise Home's legacy presentation, the deliberate settings eligibility check, eligible merge import and exact Home Details and Back. It saves one Merge Boolean through installed Moonbase and reads it back after the response is interrupted.
 
+Run `python3 native-apple/Integration/run-live-jellyfin-iphone-calendar-view-preferences.py MOONBASE_ARCHIVE` with a required `--receipt` to probe the four Mobile Calendar view settings. Supply a dedicated iPhone simulator UDID plus fresh `--derived-data` and `--result-bundle` paths for the signed checks. The runner installs the test build and prepares the app container with persisted old device preferences before its first launch. Stock Jellyfin supplies two ordinary authorized viewers and installed Moonbase supplies the actual settings protocol. Authored Calendar and properly viewer-scoped progress responses let the signed case verify deliberate legacy adoption, profile switches, Home and Calendar visibility, temporary Month Grid, and exact read-only recovery.
+
+
 
 
 

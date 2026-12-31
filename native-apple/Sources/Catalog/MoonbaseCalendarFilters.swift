@@ -200,8 +200,72 @@ struct MoonbaseUpcomingMerge: Codable, Equatable {
     var enabled: Bool?
 }
 
+struct MoonbaseCalendarViewChoices: Codable, Equatable {
+    var display: ReleaseCalendarDisplay?
+    var scope: ReleaseCalendarScope?
+    var spoilerSafe: Bool?
+    var includeUnmonitored: Bool?
+
+    var wire: [String: Any] {
+        var fields: [String: Any] = [:]
+        fields["calendarStyle"] = display?.rawValue
+        fields["calendarScope"] = scope?.rawValue
+        fields["calendarSpoilerSafe"] = spoilerSafe
+        fields["calendarIncludeUnmonitored"] = includeUnmonitored
+        return fields
+    }
+
+    func inheriting(_ fallback: Self) -> Self {
+        .init(display: display ?? fallback.display, scope: scope ?? fallback.scope,
+              spoilerSafe: spoilerSafe ?? fallback.spoilerSafe, includeUnmonitored: includeUnmonitored ?? fallback.includeUnmonitored)
+    }
+
+    func changes(comparedWith effective: Self) -> Self {
+        .init(display: display == effective.display ? nil : display, scope: scope == effective.scope ? nil : scope,
+              spoilerSafe: spoilerSafe == effective.spoilerSafe ? nil : spoilerSafe,
+              includeUnmonitored: includeUnmonitored == effective.includeUnmonitored ? nil : includeUnmonitored)
+    }
+
+    func contradicts(_ patch: Self, since original: Self) -> Bool {
+        func changed<Value: Equatable>(_ saved: Value?, _ desired: Value?, _ before: Value?) -> Bool {
+            desired != nil && saved != desired && saved != before
+        }
+        return changed(display, patch.display, original.display) || changed(scope, patch.scope, original.scope)
+            || changed(spoilerSafe, patch.spoilerSafe, original.spoilerSafe)
+            || changed(includeUnmonitored, patch.includeUnmonitored, original.includeUnmonitored)
+    }
+
+    func applying(to local: ReleaseCalendarViewPreferences) -> ReleaseCalendarViewPreferences {
+        .init(display: display ?? local.display, scope: scope ?? local.scope,
+              spoilerSafe: spoilerSafe ?? local.spoilerSafe, includeUnmonitored: includeUnmonitored ?? local.includeUnmonitored)
+    }
+}
+
+fileprivate extension MoonbaseCalendarViewChoices {
+    init(_ options: ReleaseCalendarViewPreferences) {
+        self.init(display: options.display == .month ? nil : options.display, scope: options.scope,
+                  spoilerSafe: options.spoilerSafe, includeUnmonitored: options.includeUnmonitored)
+    }
+
+    init(json: [String: Any]) throws {
+        let display: ReleaseCalendarDisplay? = try MoonbaseCalendarFilters.field("calendarStyle", in: json) {
+            switch $0 as? String {
+            case "agenda": .agenda
+            case "countdown": .countdown
+            default: nil
+            }
+        }
+        let scope: ReleaseCalendarScope? = try MoonbaseCalendarFilters.field("calendarScope", in: json) {
+            ($0 as? String).flatMap(ReleaseCalendarScope.init(rawValue:))
+        }
+        self.init(display: display, scope: scope,
+                  spoilerSafe: try MoonbaseCalendarFilters.boolean("calendarSpoilerSafe", in: json),
+                  includeUnmonitored: try MoonbaseCalendarFilters.boolean("calendarIncludeUnmonitored", in: json))
+    }
+}
+
 struct MoonbaseCalendarFilters: Codable, Equatable {
-    enum Group: Equatable { case filters, presentation, upcoming, merge }
+    enum Group: Equatable { case filters, presentation, upcoming, merge, views }
 
     var showsMovies: Bool?
     var showsEpisodes: Bool?
@@ -210,8 +274,10 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     var presentation: MoonbaseCalendarPresentation?
     var upcomingReleases: MoonbaseUpcomingReleases?
     var upcomingMerge: MoonbaseUpcomingMerge?
+    var calendarViews: MoonbaseCalendarViewChoices?
 
     var group: Group {
+        if calendarViews != nil { return .views }
         if upcomingMerge != nil { return .merge }
         if upcomingReleases != nil { return .upcoming }
         return presentation == nil ? .filters : .presentation
@@ -219,7 +285,7 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
 
     private init(movies: Bool? = nil, episodes: Bool? = nil, specials: Bool? = nil, libraries: Set<String>? = nil,
                  presentation: MoonbaseCalendarPresentation? = nil, upcoming: MoonbaseUpcomingReleases? = nil,
-                 merge: MoonbaseUpcomingMerge? = nil) {
+                 merge: MoonbaseUpcomingMerge? = nil, views: MoonbaseCalendarViewChoices? = nil) {
         showsMovies = movies
         showsEpisodes = episodes
         showsSpecials = specials
@@ -227,6 +293,7 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
         self.presentation = presentation
         upcomingReleases = upcoming
         upcomingMerge = merge
+        calendarViews = views
     }
 
     init(_ options: ReleaseCalendarPreferences.Options, group: Group = .filters) {
@@ -240,6 +307,8 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
             self.init(upcomingReleases: HomeReleaseCalendarOptions())
         case .merge:
             self.init(upcomingMergeEnabled: HomeReleaseCalendarOptions().merge)
+        case .views:
+            self.init(calendarViews: ReleaseCalendarViewPreferences())
         }
     }
 
@@ -251,7 +320,15 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
         self.init(merge: .init(enabled: upcomingMergeEnabled))
     }
 
+    init(calendarViews: ReleaseCalendarViewPreferences) {
+        self.init(views: .init(calendarViews))
+    }
+
     init(json: [String: Any] = [:], group: Group = .filters) throws {
+        if group == .views {
+            self.init(views: try .init(json: json))
+            return
+        }
         if group == .merge {
             self.init(merge: .init(enabled: try Self.boolean(MoonbaseUpcomingMerge.field, in: json)))
             return
@@ -277,6 +354,7 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     }
 
     var isEmpty: Bool {
+        if let calendarViews { return calendarViews.wire.isEmpty }
         if let upcomingMerge { return upcomingMerge.enabled == nil }
         if let upcomingReleases { return upcomingReleases.wire.isEmpty }
         if let presentation { return presentation.wire.isEmpty }
@@ -284,6 +362,9 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     }
 
     func inheriting(_ fallback: Self) -> Self {
+        if let calendarViews {
+            return .init(views: calendarViews.inheriting(fallback.calendarViews ?? .init()))
+        }
         if let upcomingMerge {
             return .init(merge: .init(enabled: upcomingMerge.enabled ?? fallback.upcomingMerge?.enabled))
         }
@@ -298,6 +379,7 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     }
 
     var wire: [String: Any] {
+        if let calendarViews { return calendarViews.wire }
         if let upcomingMerge {
             guard let enabled = upcomingMerge.enabled else { return [:] }
             return [MoonbaseUpcomingMerge.field: enabled]
@@ -314,6 +396,9 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
 
     func changes(comparedWith remote: Self) -> Self {
         let effective = remote.inheriting(Self(ReleaseCalendarPreferences.Options(), group: group))
+        if let calendarViews {
+            return .init(views: calendarViews.changes(comparedWith: effective.calendarViews ?? .init()))
+        }
         if let upcomingMerge {
             let enabled = upcomingMerge.enabled
             return .init(merge: .init(enabled: enabled == effective.upcomingMerge?.enabled ? nil : enabled))
@@ -333,6 +418,9 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     func contains(_ patch: Self) -> Bool { patch.inheriting(self) == self }
 
     func contradicts(_ patch: Self, since original: Self) -> Bool {
+        if let calendarViews, let desired = patch.calendarViews {
+            return calendarViews.contradicts(desired, since: original.calendarViews ?? .init())
+        }
         if let upcomingMerge, let desired = patch.upcomingMerge?.enabled {
             return upcomingMerge.enabled != desired && upcomingMerge.enabled != original.upcomingMerge?.enabled
         }

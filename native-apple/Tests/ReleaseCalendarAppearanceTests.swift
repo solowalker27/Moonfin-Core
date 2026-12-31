@@ -4,6 +4,47 @@ import XCTest
 
 final class ReleaseCalendarAppearanceTests: XCTestCase {
     #if os(iOS)
+    func testCalendarViewSettingsKeepLegacyLocalAndMonthGridOffTheWire() throws {
+        let legacy = try XCTUnwrap(ReleaseCalendarViewPreferences.legacyValues([
+            "calendarDisplay": "countdown", "calendarScope": "myShows",
+            "calendarSpoilerSafe": true, "calendarIncludeUnmonitored": true,
+        ]))
+        XCTAssertNil(ReleaseCalendarViewPreferences.legacyValues(["calendarDisplay": "invalid", "calendarSpoilerSafe": 1]))
+        var preferences = ReleaseCalendarPreferences()
+        XCTAssertNil(preferences.options(accountID: "viewer").viewPreferences)
+        XCTAssertNil(preferences.options(accountID: "peer").viewPreferences)
+        XCTAssertTrue(preferences.adoptLegacyViewPreferences(legacy, accountID: "viewer"))
+        XCTAssertFalse(preferences.adoptLegacyViewPreferences(.init(), accountID: "viewer"))
+        XCTAssertEqual(preferences.options(accountID: "viewer").viewPreferences?.display, .countdown)
+        XCTAssertNil(preferences.options(accountID: "peer").viewPreferences)
+        XCTAssertEqual(ReleaseCalendarPreferences(data: preferences.data).options(accountID: "viewer").viewPreferences, legacy)
+
+        let parsed = try MoonbaseCalendarFilters(json: [
+            "calendarStyle": "agenda", "calendarScope": "myShows", "calendarSpoilerSafe": false,
+            "calendarShowMovies": false,
+        ], group: .views)
+        let patch = try XCTUnwrap(parsed.calendarViews)
+        var applied = patch.applying(to: legacy)
+        XCTAssertEqual(applied.display, .agenda)
+        XCTAssertEqual(applied.scope, .myShows)
+        XCTAssertFalse(applied.spoilerSafe)
+        XCTAssertTrue(applied.includeUnmonitored)
+        applied.display = .month
+        applied.spoilerSafe = true
+        let changes = MoonbaseCalendarFilters(calendarViews: applied).changes(comparedWith: parsed)
+        XCTAssertEqual(changes.wire as NSDictionary, ["calendarSpoilerSafe": true, "calendarIncludeUnmonitored": true] as NSDictionary)
+        XCTAssertNil(changes.wire["calendarStyle"])
+        XCTAssertThrowsError(try MoonbaseCalendarFilters(json: ["calendarStyle": "month"], group: .views))
+        XCTAssertThrowsError(try MoonbaseCalendarFilters(json: ["calendarScope": "followed"], group: .views))
+        XCTAssertThrowsError(try MoonbaseCalendarFilters(json: ["calendarIncludeUnmonitored": 1], group: .views))
+        let receipt = MoonbaseCalendarFilterSync.Pending(patch: changes, reviewedMobile: parsed, reviewedRevision: 10)
+        let restored = try JSONDecoder().decode(MoonbaseCalendarFilterSync.Pending.self, from: JSONEncoder().encode(receipt))
+        XCTAssertEqual(restored.patch.group, .views)
+        XCTAssertEqual(restored.verification(revision: 11, mobile: changes, effective: changes), .confirmed)
+    }
+    #endif
+
+    #if os(iOS)
     func testUpcomingMergeRequiresBothOwnerRowsAndKeepsTheExactBoolean() throws {
         let account = "active-viewer"
         let peer = "peer-viewer"

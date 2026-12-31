@@ -8,7 +8,7 @@ struct ReleaseCalendarSettingsView: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var allowsSeerrRequests = false
     @State private var loadedLibraries: (owner: ServerSession, choices: [MediaItem])?
-    @AppStorage("calendarDisplay") private var display = ReleaseCalendarDisplay.agenda
+    @AppStorage("calendarDisplay") private var legacyDisplay = ReleaseCalendarDisplay.agenda
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
     #if os(iOS)
     @Environment(\.releaseCalendarAgendaAccounts) private var calendarAccounts
@@ -28,6 +28,18 @@ struct ReleaseCalendarSettingsView: View {
         return calendarLibrarySession
     }
 
+    private var display: ReleaseCalendarDisplay {
+        guard let session = calendarLibrarySession, ReleaseCalendarViewPreferences.applies(to: session) else {
+            return legacyDisplay
+        }
+        #if os(iOS)
+        if calendarAccounts?.active == session, session.accountID == accountID {
+            return ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID).viewPreferences?.display ?? .agenda
+        }
+        #endif
+        return .agenda
+    }
+
     var body: some View {
         Form {
             Section("Navigation") {
@@ -35,6 +47,23 @@ struct ReleaseCalendarSettingsView: View {
                     .accessibilityIdentifier("calendar.preferences.navigation")
             }
             Section("Display") {
+                #if os(iOS)
+                if let owner = calendarSyncOwner {
+                    Picker("Calendar Layout", selection: Binding(get: { display }, set: { choice in
+                        guard calendarSyncOwner == owner else { return }
+                        var saved = ReleaseCalendarPreferences(data: preferenceData)
+                        var current = saved.options(accountID: accountID)
+                        var values = current.viewPreferences ?? .init()
+                        values.display = choice
+                        current.viewPreferences = values
+                        saved.save(current, accountID: accountID)
+                        preferenceData = saved.data
+                    })) {
+                        ForEach(ReleaseCalendarDisplay.allCases) { Text($0.title).tag($0) }
+                    }
+                    .accessibilityIdentifier("calendar.preferences.preferred-layout")
+                }
+                #endif
                 Picker("Week Starts On", selection: preference(\.weekStart)) {
                     ForEach(ReleaseCalendarWeekStart.allCases) { Text($0.title).tag($0) }
                 }
@@ -46,6 +75,19 @@ struct ReleaseCalendarSettingsView: View {
                     Text("Status").tag(ReleaseCalendarColorMode.status)
                 }
                 .accessibilityIdentifier("calendar.preferences.color")
+                #if os(iOS)
+                if let owner = calendarSyncOwner, let legacy = previousCalendarViews,
+                   ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID).viewPreferences == nil {
+                    Button("Use Previous Calendar Views on This Device", systemImage: "arrow.clockwise") {
+                        guard calendarSyncOwner == owner else { return }
+                        var saved = ReleaseCalendarPreferences(data: preferenceData)
+                        if saved.adoptLegacyViewPreferences(legacy, accountID: accountID) {
+                            preferenceData = saved.data
+                        }
+                    }
+                    .accessibilityIdentifier("calendar.preferences.adopt-legacy-views")
+                }
+                #endif
                 if display == .countdown {
                     Picker("Countdown Artwork", selection: preference(\.countdownArtwork)) {
                         Text("Poster").tag(ReleaseCalendarArtworkStyle.poster)
@@ -280,6 +322,18 @@ private extension ReleaseCalendarSettingsView {
         case imported, absent, importRejected, upToDate, published, publishRejected, needsVerification, reviewAgain
 
         func title(for group: MoonbaseCalendarFilters.Group) -> LocalizedStringKey {
+            if group == .views {
+                return switch self {
+                case .imported: "Calendar View Settings Imported"
+                case .absent: "No Saved Calendar View Settings"
+                case .importRejected: "Calendar View Settings Could Not Be Imported"
+                case .upToDate: "Calendar View Settings Already Up to Date"
+                case .published: "Calendar View Settings Published"
+                case .publishRejected: "Calendar View Settings Could Not Be Published"
+                case .needsVerification: "Calendar Publish Needs Verification"
+                case .reviewAgain: "Saved Calendar View Settings Differ. Review Again."
+                }
+            }
             if group == .merge {
                 return switch self {
                 case .imported: "Upcoming Releases Merge Imported"
@@ -334,6 +388,12 @@ private extension ReleaseCalendarSettingsView {
               !session.token.isEmpty, kidsModePolicy.allows(.calendar), let calendarAccounts,
               !calendarAccounts.kidsMode.isEnabled, calendarAccounts.active == session else { return nil }
         return CalendarSyncOwner(session: session, revision: calendarAccounts.activeProfileRevision)
+    }
+
+    var previousCalendarViews: ReleaseCalendarViewPreferences? {
+        guard let identifier = Bundle.main.bundleIdentifier,
+              let stored = UserDefaults.standard.persistentDomain(forName: identifier) else { return nil }
+        return ReleaseCalendarViewPreferences.legacyValues(stored)
     }
 
     var storedCalendarReceipts: [String: MoonbaseCalendarFilterSync.Pending]? {
@@ -394,6 +454,21 @@ private extension ReleaseCalendarSettingsView {
             }
             .disabled(calendarSyncWork != nil)
             .accessibilityIdentifier("calendar.preferences.upcoming-sync")
+            Menu("Calendar Views Sync", systemImage: "calendar") {
+                Button("Import Calendar View Settings from Moonbase", systemImage: "arrow.down.circle") {
+                    beginCalendarSync(.read(.views), owner: owner)
+                }
+                .accessibilityIdentifier("calendar.preferences.import-views")
+                if pendingCalendarPublish == nil {
+                    Button("Review and Publish Calendar View Settings", systemImage: "arrow.up.circle") {
+                        beginCalendarSync(.review(.views), owner: owner)
+                    }
+                    .disabled(storedCalendarReceipts == nil)
+                    .accessibilityIdentifier("calendar.preferences.publish-views")
+                }
+            }
+            .disabled(calendarSyncWork != nil)
+            .accessibilityIdentifier("calendar.preferences.calendar-views-sync")
             if let calendarSyncOutcome {
                 Text(calendarSyncOutcome.title(for: calendarSyncGroup))
                     .foregroundStyle(.secondary)
@@ -470,9 +545,28 @@ private extension ReleaseCalendarSettingsView {
         case .presentation: "Publish Calendar Appearance and Actions"
         case .upcoming: "Publish Upcoming Releases Settings"
         case .merge: "Publish Upcoming Releases Merge"
+        case .views: "Publish Calendar View Settings"
         }
         return NavigationStack {
             Form {
+                if let views = patch.calendarViews {
+                    if let display = views.display {
+                        LabeledContent("Calendar Layout") { Text(display.title) }
+                            .accessibilityIdentifier("calendar.publish.review.views.style")
+                    }
+                    if let scope = views.scope {
+                        LabeledContent("Calendar Scope") { Text(scope.title) }
+                            .accessibilityIdentifier("calendar.publish.review.views.scope")
+                    }
+                    if let spoilerSafe = views.spoilerSafe {
+                        LabeledContent("Spoiler Safe") { Text(spoilerSafe ? "On" : "Off") }
+                            .accessibilityIdentifier("calendar.publish.review.views.spoilers")
+                    }
+                    if let unmonitored = views.includeUnmonitored {
+                        LabeledContent("Include Unmonitored") { Text(unmonitored ? "On" : "Off") }
+                            .accessibilityIdentifier("calendar.publish.review.views.unmonitored")
+                    }
+                }
                 if let merge = patch.upcomingMerge?.enabled {
                     LabeledContent("Merge Movie and TV Releases") { Text(merge ? "On" : "Off") }
                         .accessibilityIdentifier("calendar.publish.review.merge")
@@ -575,6 +669,9 @@ private extension ReleaseCalendarSettingsView {
         }
         let group = work.action.group
         func localFields() -> MoonbaseCalendarFilters {
+            if group == .views {
+                return MoonbaseCalendarFilters(calendarViews: localOptions().viewPreferences ?? .init())
+            }
             if group == .merge {
                 return MoonbaseCalendarFilters(upcomingMergeEnabled: HomeLayout(data: homeLayoutData).releaseCalendar(accountID: accountID).merge)
             }
@@ -615,7 +712,14 @@ private extension ReleaseCalendarSettingsView {
                 }
                 var saved = ReleaseCalendarPreferences(data: preferenceData)
                 let current = saved.options(accountID: accountID)
-                let applied = try selection.filters.applying(to: current, authorizedLibraries: selection.authorizedLibraries)
+                let applied: ReleaseCalendarPreferences.Options
+                if let views = selection.filters.calendarViews {
+                    var updated = current
+                    updated.viewPreferences = views.applying(to: current.viewPreferences ?? .init())
+                    applied = updated
+                } else {
+                    applied = try selection.filters.applying(to: current, authorizedLibraries: selection.authorizedLibraries)
+                }
                 if applied != current {
                     saved.save(applied, accountID: accountID)
                     preferenceData = saved.data

@@ -1,6 +1,6 @@
 import Foundation
 
-enum ReleaseCalendarDisplay: String, CaseIterable, Identifiable {
+enum ReleaseCalendarDisplay: String, Codable, CaseIterable, Identifiable {
     case agenda, month, countdown
 
     var id: Self { self }

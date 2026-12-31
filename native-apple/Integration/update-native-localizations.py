@@ -454,6 +454,66 @@ NATIVE_TRANSLATIONS = {
         "it": "Alla fine del brano",
         "ja": "曲の終了時",
     },
+    "Use Previous Calendar Views on This Device": {
+        "de": "Frühere Kalenderansichten auf diesem Gerät verwenden",
+        "es": "Usar las vistas anteriores del calendario de este dispositivo",
+        "fr": "Utiliser les anciennes vues du calendrier sur cet appareil",
+    },
+    "Calendar Views Sync": {
+        "de": "Kalenderansichten synchronisieren",
+        "es": "Sincronizar vistas del calendario",
+        "fr": "Synchroniser les vues du calendrier",
+    },
+    "Import Calendar View Settings from Moonbase": {
+        "de": "Kalenderansichten aus Moonbase importieren",
+        "es": "Importar las vistas del calendario desde Moonbase",
+        "fr": "Importer les vues du calendrier depuis Moonbase",
+    },
+    "Review and Publish Calendar View Settings": {
+        "de": "Kalenderansichten prüfen und veröffentlichen",
+        "es": "Revisar y publicar las vistas del calendario",
+        "fr": "Vérifier et publier les vues du calendrier",
+    },
+    "Publish Calendar View Settings": {
+        "de": "Kalenderansichten veröffentlichen",
+        "es": "Publicar las vistas del calendario",
+        "fr": "Publier les vues du calendrier",
+    },
+    "Calendar View Settings Imported": {
+        "de": "Kalenderansichten importiert",
+        "es": "Vistas del calendario importadas",
+        "fr": "Vues du calendrier importées",
+    },
+    "No Saved Calendar View Settings": {
+        "de": "Keine Kalenderansichten gespeichert",
+        "es": "No hay vistas del calendario guardadas",
+        "fr": "Aucune vue du calendrier enregistrée",
+    },
+    "Calendar View Settings Could Not Be Imported": {
+        "de": "Kalenderansichten konnten nicht importiert werden",
+        "es": "No se pudieron importar las vistas del calendario",
+        "fr": "Impossible d’importer les vues du calendrier",
+    },
+    "Calendar View Settings Already Up to Date": {
+        "de": "Kalenderansichten sind bereits aktuell",
+        "es": "Las vistas del calendario ya están actualizadas",
+        "fr": "Les vues du calendrier sont déjà à jour",
+    },
+    "Calendar View Settings Published": {
+        "de": "Kalenderansichten veröffentlicht",
+        "es": "Vistas del calendario publicadas",
+        "fr": "Vues du calendrier publiées",
+    },
+    "Calendar View Settings Could Not Be Published": {
+        "de": "Kalenderansichten konnten nicht veröffentlicht werden",
+        "es": "No se pudieron publicar las vistas del calendario",
+        "fr": "Impossible de publier les vues du calendrier",
+    },
+    "Saved Calendar View Settings Differ. Review Again.": {
+        "de": "Gespeicherte Kalenderansichten weichen ab. Erneut prüfen.",
+        "es": "Las vistas guardadas del calendario son distintas. Revísalas de nuevo.",
+        "fr": "Les vues du calendrier enregistrées diffèrent. Vérifiez-les à nouveau.",
+    },
     "Play Queue from Server": {
         "de": "Warteschlange vom Server wiedergeben",
         "es": "Reproducir la cola desde el servidor",
