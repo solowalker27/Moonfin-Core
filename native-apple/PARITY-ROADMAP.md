@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**152 of 183 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**153 of 184 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 39 | 1 | 3 | 2 |
-| iPhone and shared catalog | 44 | 1 | 3 | 1 |
+| iPhone and shared catalog | 45 | 0 | 3 | 1 |
 | iPhone and shared personal features | 10 | 0 | 2 | 2 |
-| Apple TV | 37 | 0 | 3 | 1 |
+| Apple TV | 37 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **152** | **2** | **19** | **10** |
+| **Total** | **153** | **2** | **19** | **10** |
 
-**Active work** covers repeat-aware Next in the iPhone mini-player and Seerr Watchlist from Jellyfin Details. The next iPad or Apple TV user workflow is being audited.
+**Active work** covers repeat-aware Next in the iPhone mini-player and Apple TV Details section preferences. The next Jellyfin title or Calendar action is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -108,7 +108,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Missing movies in Jellyfin Collections** | iPhone BoxSet Details verifies complete authorized membership before showing missing movies and offers exact supported Seerr requests. |
 | Complete | **Seerr issues from Jellyfin Details** | Eligible iPhone Jellyfin titles open the exact authorized Seerr issue form, including verified Season and Episode values. |
 | Complete | **Jellyfin Library poster controls** | Eligible iPhone Movie and Series Library grids show or hide watch progress and unwatched counts independently per viewer. |
-| In progress | **Seerr Watchlist from Jellyfin Details** | Add or remove the exact authorized Seerr title from local iPhone Jellyfin Details. |
+| Complete | **Seerr Watchlist from Jellyfin Details** | Eligible iPhone Jellyfin Details manage the exact authorized Seerr Movie or Series Watchlist entry, including a verified Season or Episode parent. |
 | Planned | **Remaining catalog and title actions** | Finish reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
@@ -192,6 +192,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Companion Search return** | Authorized Apple TV Jellyfin companion Search returns through result Details and the current query to the original exact library title. GoHome clears that return. |
 | Complete | **Home account access** | Apple TV Home opens the native account chooser, returns focus on Cancel and switches to the exact saved Jellyfin viewer. |
 | Complete | **Companion navigation past idle overlays** | Authorized Apple TV Jellyfin GoHome and GoToSearch dismiss the Home account sheet or remote notice before restoring native focus. |
+| In progress | **Apple TV Details section preferences** | Use Siri to control the existing Jellyfin Cast, Crew, Studios, Extras and More Like This sections per viewer. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
@@ -306,7 +307,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV show typed Jellyfin People credits and per-viewer sorting. iPhone publishes the Global sort, and Apple TV can import its resolved Moonbase value.
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
-- Discover and Requests foundations include watchlists, Issues and Calendar filters. iPhone and Apple TV sort Requests, and iPhone Issue Updates opens the authorized Issues list. Eligible iPhone Jellyfin Details can report an exact Seerr issue.
+- Discover and Requests foundations include watchlists, Issues and Calendar filters. iPhone and Apple TV sort Requests, and iPhone Issue Updates opens the authorized Issues list. Eligible iPhone Jellyfin Details can report an exact Seerr issue or manage its Watchlist entry.
 - Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering. iPhone Discover genre filters retain the selected genre across supported types.
 - Configured Discover shelves on iPhone and Apple TV continue in place and preserve loaded cards in See All.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
