@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**167 of 198 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**168 of 199 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 43 | 1 | 3 | 2 |
-| iPhone and shared catalog | 50 | 0 | 3 | 1 |
+| iPhone and shared playback | 44 | 0 | 3 | 2 |
+| iPhone and shared catalog | 50 | 1 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
 | Apple TV | 41 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **167** | **2** | **19** | **10** |
+| **Total** | **168** | **2** | **19** | **10** |
 
-**Active work** covers iPhone Jellyfin album Radio continuation and Apple TV Guide last-channel focus. Upcoming Releases merged-row eligibility is being audited.
+**Active work** covers Apple TV Guide last-channel focus and iPhone Upcoming Releases Merge. The next Jellyfin playback setting is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -62,7 +62,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Deliberate seeks and Ask markers** | Eligible iPhone Jellyfin chapter and picture seeks keep Ask prompts quiet at the landing, preserve automatic skips and restore Ask on genuine re-entry. |
 | Complete | **Private music playlist Repeat on iPhone** | Eligible Jellyfin Direct Play preserves exact duplicate occurrences and Repeat One, All and Off through iPhone full-screen and minimized playback. |
 | Complete | **Repeat-aware Next in the iPhone mini-player** | Next honors the eligible Jellyfin playlist’s exact One, All or Off mode and preserves the current occurrence when Jellyfin refuses Stop. |
-| In progress | **Jellyfin album Radio continuation on iPhone** | Extend an eligible exact full-screen album queue with fresh authorized distinct Instant Mix tracks under the pinned Repeat conditions. |
+| Complete | **Jellyfin album Radio continuation on iPhone** | Eligible foreground Jellyfin albums in Repeat Off append authorized distinct Instant Mix tracks and continue after the exact accepted predecessor Stop. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Complete | **Original downloads from Movie Details** | iPhone Jellyfin resumes a matching playable saved MP4 Original without a server playback session when no edit applies, with one-shot Play from Server. |
 | Complete | **Original downloads from Episode Details** | iPhone Jellyfin can start the exact saved Original and retain the authorized Series queue, including an unsaved next episode. |
@@ -134,6 +134,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Movie Details from iPhone Countdown** | Open the exact eligible Jellyfin Movie or the typed Seerr Movie for an unlinked release and return to the same Countdown. |
 | Complete | **Moonbase Calendar appearance and action transfer** | iPhone imports and reviews Mobile Calendar appearance and action changes, with exact verified publishing and unrelated filters retained. |
 | Complete | **Moonbase Upcoming Releases settings transfer** | iPhone imports and publishes the viewer’s shared Home and Calendar release settings, preserving omitted preferences and verifying uncertain updates. |
+| In progress | **Upcoming Releases Merge** | Gate the iPhone Merge control on both active rows and safely transfer the viewer’s exact owned Mobile merge preference. |
 | Planned | **Discover and Calendar expansion** | Finish remaining provider-specific Calendar options and supported deep links. |
 | Complete | **Watch Together reconnect after a missed seek** | An eligible iPhone Jellyfin guest waits for the confirmed queue, parks the same paused Direct Play item at the shared source time, then reports Ready. |
 | Complete | **Watch Together reconnect after an occurrence change** | A paused iPhone Jellyfin guest resumes the exact authorized Direct Play movie after the predecessor Stop is accepted. A refusal or later group Stop blocks the handoff. |
@@ -330,7 +331,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 ### Music and shared playback
 
-- Native iPhone mini-player continues the same album while browsing and in the background.
+- Native iPhone mini-player continues the same album while browsing and in the background. Eligible foreground albums append authorized Instant Mix in Repeat Off.
 - An authorized standalone Jellyfin song keeps playing while browsing on iPhone and Apple TV.
 - iPhone and Apple TV Lyrics stay open through eligible Jellyfin album track changes and display the current song’s lyrics.
 - Expanded and inline iPhone artwork, Play/Pause, Repeat-aware Next for eligible albums and playlists, and Stop, with exact profile retirement.
