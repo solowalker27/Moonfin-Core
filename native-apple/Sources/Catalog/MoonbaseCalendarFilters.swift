@@ -2,7 +2,7 @@
 import CoreFoundation
 import Foundation
 
-struct MoonbaseCalendarFilters: Equatable {
+struct MoonbaseCalendarFilters: Codable, Equatable {
     var showsMovies: Bool?
     var showsEpisodes: Bool?
     var showsSpecials: Bool?
@@ -45,6 +45,35 @@ struct MoonbaseCalendarFilters: Equatable {
               specials: showsSpecials ?? fallback.showsSpecials, libraries: libraryIDs ?? fallback.libraryIDs)
     }
 
+    var wire: [String: Any] {
+        var fields: [String: Any] = [:]
+        fields["calendarShowMovies"] = showsMovies
+        fields["calendarShowEpisodes"] = showsEpisodes
+        fields["calendarShowSpecials"] = showsSpecials
+        fields["calendarLibraryIds"] = libraryIDs?.sorted()
+        return fields
+    }
+
+    func changes(comparedWith remote: Self) -> Self {
+        let effective = remote.inheriting(Self(ReleaseCalendarPreferences.Options()))
+        return .init(movies: showsMovies == effective.showsMovies ? nil : showsMovies,
+                     episodes: showsEpisodes == effective.showsEpisodes ? nil : showsEpisodes,
+                     specials: showsSpecials == effective.showsSpecials ? nil : showsSpecials,
+                     libraries: libraryIDs == effective.libraryIDs ? nil : libraryIDs)
+    }
+
+    func contains(_ patch: Self) -> Bool { patch.inheriting(self) == self }
+
+    func contradicts(_ patch: Self, since original: Self) -> Bool {
+        func changed<Value: Equatable>(_ saved: Value?, _ desired: Value?, _ before: Value?) -> Bool {
+            desired != nil && saved != desired && saved != before
+        }
+        return changed(showsMovies, patch.showsMovies, original.showsMovies)
+            || changed(showsEpisodes, patch.showsEpisodes, original.showsEpisodes)
+            || changed(showsSpecials, patch.showsSpecials, original.showsSpecials)
+            || changed(libraryIDs, patch.libraryIDs, original.libraryIDs)
+    }
+
     func applying(to local: ReleaseCalendarPreferences.Options, authorizedLibraries: Set<String>)
         throws -> ReleaseCalendarPreferences.Options {
         guard libraryIDs?.isSubset(of: authorizedLibraries) != false else { throw MediaServerError.invalidResponse }
@@ -66,13 +95,39 @@ struct MoonbaseCalendarFilters: Equatable {
 }
 
 @MainActor
-struct MoonbaseCalendarFilterImport {
+struct MoonbaseCalendarFilterSync {
     struct Selection {
         let filters: MoonbaseCalendarFilters
         let authorizedLibraries: Set<String>
     }
 
-    private struct Snapshot: Equatable {
+    struct Review: Equatable {
+        let local: MoonbaseCalendarFilters
+        let patch: MoonbaseCalendarFilters
+        let libraryNames: [String]
+        fileprivate let snapshot: Snapshot
+    }
+
+    struct Pending: Codable, Equatable {
+        enum Verification: Equatable { case confirmed, reviewAgain, uncertain }
+
+        let patch: MoonbaseCalendarFilters
+        let reviewedMobile: MoonbaseCalendarFilters
+        let reviewedRevision: Int64
+        var explicitlyRefused = false
+
+        func verification(revision: Int64, mobile: MoonbaseCalendarFilters, effective: MoonbaseCalendarFilters) -> Verification {
+            if mobile.contains(patch), effective.contains(patch) { return .confirmed }
+            if explicitlyRefused || (revision > reviewedRevision && mobile.contradicts(patch, since: reviewedMobile)) {
+                return .reviewAgain
+            }
+            return .uncertain
+        }
+    }
+
+    enum PublishError: Error { case refused }
+
+    fileprivate struct Snapshot: Equatable {
         let revision: Int64
         let global: MoonbaseCalendarFilters
         let mobile: MoonbaseCalendarFilters
@@ -102,32 +157,77 @@ struct MoonbaseCalendarFilterImport {
     func selection(whileCurrent: () -> Bool) async throws -> Selection? {
         let initial: Snapshot
         do {
-            initial = try Snapshot(json: await read(.settings, whileCurrent: whileCurrent))
+            initial = try await raw(whileCurrent: whileCurrent)
         } catch MediaServerError.http(404) {
             return nil
         }
         let filters = initial.effective
         guard !filters.isEmpty else { return nil }
-        let resolved = try MoonbaseCalendarFilters(json: await read(.resolved(.mobile), whileCurrent: whileCurrent))
-        guard filters.inheriting(resolved) == resolved else { throw MediaServerError.invalidResponse }
+        let libraries = try await confirm(initial, libraries: filters.libraryIDs, whileCurrent: whileCurrent)
+        return Selection(filters: filters, authorizedLibraries: Set(libraries.map(\.id)))
+    }
 
-        var authorized = Set<String>()
-        if let selected = filters.libraryIDs, !selected.isEmpty {
+    func review(local: MoonbaseCalendarFilters, whileCurrent: () -> Bool) async throws -> Review? {
+        let snapshot = try await raw(whileCurrent: whileCurrent)
+        let patch = local.changes(comparedWith: snapshot.effective)
+        let libraries = try await confirm(snapshot, libraries: patch.isEmpty ? nil : local.libraryIDs,
+                                          whileCurrent: whileCurrent)
+        guard !patch.isEmpty else { return nil }
+        let reviewedNames = patch.libraryIDs == nil ? [] : libraries.map(\.name).sorted()
+        return Review(local: local, patch: patch, libraryNames: reviewedNames, snapshot: snapshot)
+    }
+
+    func publish(_ review: Review, whileCurrent: () -> Bool, willSubmit: (Pending) throws -> Void) async throws {
+        let current = try await raw(whileCurrent: whileCurrent)
+        guard current == review.snapshot else { throw MediaServerError.invalidResponse }
+        _ = try await confirm(current, libraries: review.local.libraryIDs, whileCurrent: whileCurrent)
+        let body = try JSONSerialization.data(withJSONObject: [
+            "profile": review.patch.wire, "clientId": "moonfin-native-apple"
+        ])
+        let request = try server.request(path: ["Moonfin", "Settings", "Profile", "mobile"], method: "POST", body: body)
+        try checkScope(whileCurrent)
+        try willSubmit(.init(patch: review.patch, reviewedMobile: current.mobile, reviewedRevision: current.revision))
+        let response: [String: Any]
+        do {
+            response = try await receive(request, whileCurrent: whileCurrent)
+        } catch MediaServerError.http(let status) where [400, 401, 403, 404, 422].contains(status) {
+            throw PublishError.refused
+        }
+        guard MoonbaseHomeJSON.boolean("success", in: response) == true else { throw MediaServerError.invalidResponse }
+    }
+
+    func verify(_ pending: Pending, whileCurrent: () -> Bool) async throws -> Pending.Verification {
+        let snapshot = try await raw(whileCurrent: whileCurrent)
+        _ = try await confirm(snapshot, libraries: nil, whileCurrent: whileCurrent)
+        return pending.verification(revision: snapshot.revision, mobile: snapshot.mobile, effective: snapshot.effective)
+    }
+
+    private func raw(whileCurrent: () -> Bool) async throws -> Snapshot {
+        try Snapshot(json: await read(.settings, whileCurrent: whileCurrent))
+    }
+
+    private func confirm(_ snapshot: Snapshot, libraries: Set<String>?, whileCurrent: () -> Bool) async throws -> [MediaItem] {
+        let resolved = try MoonbaseCalendarFilters(json: await read(.resolved(.mobile), whileCurrent: whileCurrent))
+        guard snapshot.effective.inheriting(resolved) == resolved else { throw MediaServerError.invalidResponse }
+        var authorized: [MediaItem] = []
+        if let libraries, !libraries.isEmpty {
             try checkScope(whileCurrent)
             let views = try await server.page(.latestLibraries, timeout: 10)
             try checkScope(whileCurrent)
-            authorized = Set(ReleaseCalendarLibrarySelection.eligible(views.items).map(\.id))
-            guard selected.isSubset(of: authorized) else { throw MediaServerError.invalidResponse }
+            authorized = ReleaseCalendarLibrarySelection.eligible(views.items).filter { libraries.contains($0.id) }
+            guard Set(authorized.map(\.id)) == libraries else { throw MediaServerError.invalidResponse }
         }
-
-        let current = try Snapshot(json: await read(.settings, whileCurrent: whileCurrent))
-        guard initial == current else { throw MediaServerError.invalidResponse }
-        return Selection(filters: filters, authorizedLibraries: authorized)
+        guard snapshot == (try await raw(whileCurrent: whileCurrent)) else { throw MediaServerError.invalidResponse }
+        return authorized
     }
 
     private func read(_ endpoint: MoonbaseHomeSettingsClient.Endpoint, whileCurrent: () -> Bool) async throws -> [String: Any] {
+        try await receive(MoonbaseHomeSettingsClient(server: server).request(endpoint), whileCurrent: whileCurrent)
+    }
+
+    private func receive(_ prepared: URLRequest, whileCurrent: () -> Bool) async throws -> [String: Any] {
         try checkScope(whileCurrent)
-        var request = try MoonbaseHomeSettingsClient(server: server).request(endpoint)
+        var request = prepared
         guard let url = request.url, PlaybackHTTP.sameOrigin(url, server.session.baseURL) else { throw MediaServerError.invalidURL }
         request.httpShouldHandleCookies = false
         request.cachePolicy = .reloadIgnoringLocalCacheData

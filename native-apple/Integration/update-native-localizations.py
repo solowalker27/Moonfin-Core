@@ -102,6 +102,62 @@ WRONG_CONTEXT_TRANSLATIONS = {
     },
 }
 NATIVE_TRANSLATIONS = {
+    "Review and Publish Calendar Filters": {
+        "de": "Kalenderfilter prüfen und veröffentlichen",
+        "es": "Revisar y publicar filtros del calendario",
+        "fr": "Vérifier et publier les filtres du calendrier",
+        "it": "Rivedi e pubblica i filtri del calendario",
+        "ja": "カレンダーフィルターを確認して公開",
+    },
+    "Verify Calendar Publish": {
+        "de": "Veröffentlichung der Kalenderfilter prüfen",
+        "es": "Verificar la publicación de los filtros del calendario",
+        "fr": "Vérifier la publication des filtres du calendrier",
+        "it": "Verifica la pubblicazione dei filtri del calendario",
+        "ja": "カレンダーフィルターの公開を確認",
+    },
+    "Publish Calendar Filters": {
+        "de": "Kalenderfilter veröffentlichen",
+        "es": "Publicar filtros del calendario",
+        "fr": "Publier les filtres du calendrier",
+        "it": "Pubblica i filtri del calendario",
+        "ja": "カレンダーフィルターを公開",
+    },
+    "Calendar Filters Already Up to Date": {
+        "de": "Kalenderfilter sind bereits aktuell",
+        "es": "Los filtros del calendario ya están actualizados",
+        "fr": "Les filtres du calendrier sont déjà à jour",
+        "it": "I filtri del calendario sono già aggiornati",
+        "ja": "カレンダーフィルターは最新です",
+    },
+    "Calendar Filters Published": {
+        "de": "Kalenderfilter veröffentlicht",
+        "es": "Filtros del calendario publicados",
+        "fr": "Filtres du calendrier publiés",
+        "it": "Filtri del calendario pubblicati",
+        "ja": "カレンダーフィルターを公開しました",
+    },
+    "Calendar Filters Could Not Be Published": {
+        "de": "Kalenderfilter konnten nicht veröffentlicht werden",
+        "es": "No se pudieron publicar los filtros del calendario",
+        "fr": "Impossible de publier les filtres du calendrier",
+        "it": "Impossibile pubblicare i filtri del calendario",
+        "ja": "カレンダーフィルターを公開できませんでした",
+    },
+    "Calendar Publish Needs Verification": {
+        "de": "Veröffentlichung der Kalenderfilter muss geprüft werden",
+        "es": "Hay que verificar la publicación de los filtros del calendario",
+        "fr": "La publication des filtres du calendrier doit être vérifiée",
+        "it": "La pubblicazione dei filtri del calendario richiede una verifica",
+        "ja": "カレンダーフィルターの公開を確認してください",
+    },
+    "Saved Calendar Filters Differ. Review Again.": {
+        "de": "Gespeicherte Kalenderfilter weichen ab. Erneut prüfen.",
+        "es": "Los filtros guardados son distintos. Revísalos de nuevo.",
+        "fr": "Les filtres enregistrés diffèrent. Vérifiez-les à nouveau.",
+        "it": "I filtri salvati sono diversi. Controllali di nuovo.",
+        "ja": "保存済みのカレンダーフィルターが異なります。もう一度確認してください。",
+    },
     "Import Calendar Filters from Moonbase": {
         "de": "Kalenderfilter aus Moonbase importieren",
         "es": "Importar filtros del calendario desde Moonbase",

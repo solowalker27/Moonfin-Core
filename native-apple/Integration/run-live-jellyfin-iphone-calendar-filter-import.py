@@ -37,7 +37,7 @@ LIBRARIES = {'shows':('Calendar Shows', 'tvshows'), 'other':('Other Calendar Sho
 
 
 @contextmanager
-def stock_server(plugin_archive):
+def stock_server(plugin_archive, fixture_label=LABEL):
     with TemporaryDirectory(prefix='moonfin-stock-iphone-calendar-import-') as directory:
         root = Path(directory)
         (root / 'config').mkdir()
@@ -50,7 +50,7 @@ def stock_server(plugin_archive):
             assert 'Moonfin.Server.dll' in package.namelist()
             package.extractall(plugin)
         container = subprocess.check_output([
-            'docker','run','--rm','--detach','--publish','127.0.0.1::8096','--label',LABEL,
+            'docker','run','--rm','--detach','--publish','127.0.0.1::8096','--label',fixture_label,
             '--mount',f'type=bind,source={root / "config"},target=/config',
             '--mount',f'type=bind,source={root / "media"},target=/media,readonly',IMAGE,
         ], text=True).strip()

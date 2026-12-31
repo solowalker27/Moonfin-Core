@@ -33330,6 +33330,41 @@
         }
       }
     },
+    "Calendar Filters Already Up to Date": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderfilter sind bereits aktuell"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los filtros del calendario ya están actualizados"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les filtres du calendrier sont déjà à jour"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I filtri del calendario sono già aggiornati"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カレンダーフィルターは最新です"
+          }
+        }
+      }
+    },
     "Calendar Filters Could Not Be Imported": {
       "extractionState": "manual",
       "localizations": {
@@ -33365,6 +33400,41 @@
         }
       }
     },
+    "Calendar Filters Could Not Be Published": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderfilter konnten nicht veröffentlicht werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron publicar los filtros del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de publier les filtres du calendrier"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile pubblicare i filtri del calendario"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カレンダーフィルターを公開できませんでした"
+          }
+        }
+      }
+    },
     "Calendar Filters Imported": {
       "extractionState": "manual",
       "localizations": {
@@ -33396,6 +33466,76 @@
           "stringUnit": {
             "state": "translated",
             "value": "カレンダーフィルターをインポートしました"
+          }
+        }
+      }
+    },
+    "Calendar Filters Published": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderfilter veröffentlicht"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filtros del calendario publicados"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filtres du calendrier publiés"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filtri del calendario pubblicati"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カレンダーフィルターを公開しました"
+          }
+        }
+      }
+    },
+    "Calendar Publish Needs Verification": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Veröffentlichung der Kalenderfilter muss geprüft werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hay que verificar la publicación de los filtros del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La publication des filtres du calendrier doit être vérifiée"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La pubblicazione dei filtri del calendario richiede una verifica"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カレンダーフィルターの公開を確認してください"
           }
         }
       }
@@ -158874,6 +159014,41 @@
         }
       }
     },
+    "Publish Calendar Filters": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderfilter veröffentlichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publicar filtros del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publier les filtres du calendrier"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pubblica i filtri del calendario"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カレンダーフィルターを公開"
+          }
+        }
+      }
+    },
     "QSV device": {
       "extractionState": "manual",
       "localizations": {
@@ -183149,6 +183324,41 @@
         }
       }
     },
+    "Review and Publish Calendar Filters": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderfilter prüfen und veröffentlichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisar y publicar filtros del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier et publier les filtres du calendrier"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rivedi e pubblica i filtri del calendario"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カレンダーフィルターを確認して公開"
+          }
+        }
+      }
+    },
     "Reviews": {
       "extractionState": "manual",
       "localizations": {
@@ -185981,6 +186191,41 @@
           "stringUnit": {
             "state": "translated",
             "value": "將 Trickplay 圖片儲存至媒體資料夾"
+          }
+        }
+      }
+    },
+    "Saved Calendar Filters Differ. Review Again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gespeicherte Kalenderfilter weichen ab. Erneut prüfen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los filtros guardados son distintos. Revísalos de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les filtres enregistrés diffèrent. Vérifiez-les à nouveau."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I filtri salvati sono diversi. Controllali di nuovo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存済みのカレンダーフィルターが異なります。もう一度確認してください。"
           }
         }
       }
@@ -245932,6 +246177,41 @@
           "stringUnit": {
             "state": "translated",
             "value": "Çeşitlilik"
+          }
+        }
+      }
+    },
+    "Verify Calendar Publish": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Veröffentlichung der Kalenderfilter prüfen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificar la publicación de los filtros del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier la publication des filtres du calendrier"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifica la pubblicazione dei filtri del calendario"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カレンダーフィルターの公開を確認"
           }
         }
       }

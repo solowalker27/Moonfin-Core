@@ -12,9 +12,11 @@ struct ReleaseCalendarSettingsView: View {
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
     #if os(iOS)
     @Environment(\.releaseCalendarAgendaAccounts) private var calendarAccounts
-    @State private var calendarImportCapability: CalendarImportOwner?
-    @State private var calendarImportRequest: CalendarImportOwner?
-    @State private var calendarImportOutcome: CalendarImportOutcome?
+    @AppStorage("calendarMoonbasePendingByAccount") private var calendarPendingData = Data()
+    @State private var calendarSyncCapability: CalendarSyncOwner?
+    @State private var calendarSyncWork: CalendarSyncWork?
+    @State private var calendarSyncOutcome: CalendarSyncOutcome?
+    @State private var calendarPublishReview: CalendarPublishReview?
     #endif
 
     private var libraryScope: ServerSession? {
@@ -72,7 +74,7 @@ struct ReleaseCalendarSettingsView: View {
                 }
             }
             #if os(iOS)
-            calendarImportControl
+            calendarSyncControls
             #endif
             Section("Actions") {
                 Picker("Selecting a Release", selection: preference(\.selectionAction)) {
@@ -106,19 +108,23 @@ struct ReleaseCalendarSettingsView: View {
             allowsSeerrRequests = status?.enabled == true && status?.authenticated == true
         }
         #if os(iOS)
-        .task(id: calendarImportOwner) {
-            calendarImportCapability = nil
-            calendarImportRequest = nil
-            calendarImportOutcome = nil
-            guard let owner = calendarImportOwner else { return }
-            let client = MoonbaseCalendarFilterImport(server: MediaServer(session: owner.session))
-            let supported = try? await client.supportsSync { calendarImportOwner == owner }
-            guard !Task.isCancelled, calendarImportOwner == owner, supported == true else { return }
-            calendarImportCapability = owner
+        .task(id: calendarSyncOwner) {
+            calendarSyncCapability = nil
+            calendarSyncWork = nil
+            calendarSyncOutcome = nil
+            calendarPublishReview = nil
+            guard let owner = calendarSyncOwner else { return }
+            let client = MoonbaseCalendarFilterSync(server: MediaServer(session: owner.session))
+            let supported = try? await client.supportsSync { calendarSyncOwner == owner }
+            guard !Task.isCancelled, calendarSyncOwner == owner, supported == true else { return }
+            calendarSyncCapability = owner
         }
-        .task(id: calendarImportRequest) {
-            guard let owner = calendarImportRequest else { return }
-            await importCalendarFilters(for: owner)
+        .task(id: calendarSyncWork) {
+            guard let work = calendarSyncWork else { return }
+            await runCalendarSync(work)
+        }
+        .sheet(item: $calendarPublishReview) { review in
+            calendarPublishSheet(review)
         }
         #endif
     }
@@ -233,73 +239,213 @@ struct ReleaseCalendarSourceSettings: View {
 
 #if os(iOS)
 private extension ReleaseCalendarSettingsView {
-    struct CalendarImportOwner: Equatable {
+    struct CalendarSyncOwner: Equatable {
         let session: ServerSession
         let revision: UUID
     }
 
-    enum CalendarImportOutcome {
-        case imported, absent, rejected
+    struct CalendarPublishReview: Identifiable {
+        let id = UUID()
+        let owner: CalendarSyncOwner
+        let review: MoonbaseCalendarFilterSync.Review
+    }
+
+    struct CalendarSyncWork: Equatable {
+        enum Action: Equatable {
+            case read, review, publish(MoonbaseCalendarFilterSync.Review), verify
+        }
+
+        let owner: CalendarSyncOwner
+        let action: Action
+    }
+
+    enum CalendarSyncOutcome {
+        case imported, absent, importRejected, upToDate, published, publishRejected, needsVerification, reviewAgain
 
         var title: LocalizedStringKey {
             switch self {
             case .imported: "Calendar Filters Imported"
             case .absent: "No Saved Calendar Filters"
-            case .rejected: "Calendar Filters Could Not Be Imported"
+            case .importRejected: "Calendar Filters Could Not Be Imported"
+            case .upToDate: "Calendar Filters Already Up to Date"
+            case .published: "Calendar Filters Published"
+            case .publishRejected: "Calendar Filters Could Not Be Published"
+            case .needsVerification: "Calendar Publish Needs Verification"
+            case .reviewAgain: "Saved Calendar Filters Differ. Review Again."
             }
         }
     }
 
-    var calendarImportOwner: CalendarImportOwner? {
+    var calendarSyncOwner: CalendarSyncOwner? {
         guard let session = libraryScope, UIDevice.current.userInterfaceIdiom == .phone, session.kind == .jellyfin,
               !session.token.isEmpty, kidsModePolicy.allows(.calendar), let calendarAccounts,
               !calendarAccounts.kidsMode.isEnabled, calendarAccounts.active == session else { return nil }
-        return CalendarImportOwner(session: session, revision: calendarAccounts.activeProfileRevision)
+        return CalendarSyncOwner(session: session, revision: calendarAccounts.activeProfileRevision)
     }
 
-    @ViewBuilder var calendarImportControl: some View {
-        if let owner = calendarImportOwner, calendarImportCapability == owner {
+    var storedCalendarReceipts: [String: MoonbaseCalendarFilterSync.Pending]? {
+        if calendarPendingData.isEmpty { return [:] }
+        return try? JSONDecoder().decode([String: MoonbaseCalendarFilterSync.Pending].self, from: calendarPendingData)
+    }
+
+    var pendingCalendarPublish: MoonbaseCalendarFilterSync.Pending? { storedCalendarReceipts?[accountID] }
+
+    func saveCalendarReceipt(_ pending: MoonbaseCalendarFilterSync.Pending?) throws {
+        guard var receipts = storedCalendarReceipts else { throw MediaServerError.invalidResponse }
+        receipts[accountID] = pending
+        calendarPendingData = try JSONEncoder().encode(receipts)
+    }
+
+    @ViewBuilder var calendarSyncControls: some View {
+        if let owner = calendarSyncOwner, calendarSyncCapability == owner {
             Button("Import Calendar Filters from Moonbase", systemImage: "arrow.down.circle") {
-                calendarImportOutcome = nil
-                calendarImportRequest = owner
+                beginCalendarSync(.read, owner: owner)
             }
-            .disabled(calendarImportRequest != nil)
+            .disabled(calendarSyncWork != nil)
             .accessibilityIdentifier("calendar.preferences.import-filters")
-            if let calendarImportOutcome {
-                Text(calendarImportOutcome.title)
+            if pendingCalendarPublish != nil {
+                Button("Verify Calendar Publish", systemImage: "checkmark.circle") {
+                    beginCalendarSync(.verify, owner: owner)
+                }
+                .disabled(calendarSyncWork != nil)
+                .accessibilityIdentifier("calendar.preferences.verify-publish")
+            } else {
+                Button("Review and Publish Calendar Filters", systemImage: "arrow.up.circle") {
+                    beginCalendarSync(.review, owner: owner)
+                }
+                .disabled(calendarSyncWork != nil || storedCalendarReceipts == nil)
+                .accessibilityIdentifier("calendar.preferences.publish-filters")
+            }
+            if let calendarSyncOutcome {
+                Text(calendarSyncOutcome.title)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("calendar.preferences.import-status")
             }
         }
     }
 
-    func importCalendarFilters(for owner: CalendarImportOwner) async {
-        func isCurrent() -> Bool { calendarImportOwner == owner && calendarImportRequest == owner }
-        guard isCurrent(), calendarImportCapability == owner, !Task.isCancelled else { return }
-        defer { if calendarImportRequest == owner { calendarImportRequest = nil } }
-        let local = ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID)
-        let original = MoonbaseCalendarFilters(local)
-        let client = MoonbaseCalendarFilterImport(server: MediaServer(session: owner.session))
+    func calendarPublishSheet(_ presentation: CalendarPublishReview) -> some View {
+        let patch = presentation.review.patch
+        return NavigationStack {
+            Form {
+                if let episodes = patch.showsEpisodes {
+                    LabeledContent("Episodes") { Text(episodes ? "On" : "Off") }
+                        .accessibilityIdentifier("calendar.publish.review.episodes")
+                }
+                if let movies = patch.showsMovies {
+                    LabeledContent("Movies") { Text(movies ? "On" : "Off") }
+                        .accessibilityIdentifier("calendar.publish.review.movies")
+                }
+                if let specials = patch.showsSpecials {
+                    LabeledContent("Include Specials") { Text(specials ? "On" : "Off") }
+                        .accessibilityIdentifier("calendar.publish.review.specials")
+                }
+                if let libraries = patch.libraryIDs {
+                    LabeledContent("Libraries") {
+                        if libraries.isEmpty { Text("All Libraries") }
+                        else { Text(presentation.review.libraryNames.formatted()) }
+                    }
+                    .accessibilityIdentifier("calendar.publish.review.libraries")
+                }
+            }
+            .navigationTitle("Publish Calendar Filters")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { calendarPublishReview = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Publish") {
+                        calendarPublishReview = nil
+                        beginCalendarSync(.publish(presentation.review), owner: presentation.owner)
+                    }
+                }
+            }
+        }
+    }
+
+    func beginCalendarSync(_ action: CalendarSyncWork.Action, owner: CalendarSyncOwner) {
+        guard calendarSyncWork == nil, calendarSyncOwner == owner else { return }
+        calendarSyncOutcome = nil
+        calendarSyncWork = CalendarSyncWork(owner: owner, action: action)
+    }
+
+    func runCalendarSync(_ work: CalendarSyncWork) async {
+        func isCurrent() -> Bool { calendarSyncOwner == work.owner && calendarSyncWork == work }
+        guard isCurrent(), calendarSyncCapability == work.owner, !Task.isCancelled else { return }
+        defer { if calendarSyncWork == work { calendarSyncWork = nil } }
+        func localOptions() -> ReleaseCalendarPreferences.Options {
+            ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID)
+        }
+        let original = MoonbaseCalendarFilters(localOptions())
+        func isUnedited() -> Bool { isCurrent() && MoonbaseCalendarFilters(localOptions()) == original }
+        let client = MoonbaseCalendarFilterSync(server: MediaServer(session: work.owner.session))
         do {
             guard try await client.supportsSync(whileCurrent: isCurrent) else { throw MediaServerError.invalidResponse }
-            let selected = try await client.selection(whileCurrent: isCurrent)
-            guard !Task.isCancelled, isCurrent() else { return }
-            guard let selected else {
-                calendarImportOutcome = .absent
-                return
+            switch work.action {
+            case .read:
+                let selection = try await client.selection(whileCurrent: isCurrent)
+                guard isCurrent(), !Task.isCancelled else { return }
+                guard isUnedited() else { throw MediaServerError.invalidResponse }
+                guard let selection else {
+                    calendarSyncOutcome = .absent
+                    return
+                }
+                var saved = ReleaseCalendarPreferences(data: preferenceData)
+                let current = saved.options(accountID: accountID)
+                let applied = try selection.filters.applying(to: current, authorizedLibraries: selection.authorizedLibraries)
+                if applied != current {
+                    saved.save(applied, accountID: accountID)
+                    preferenceData = saved.data
+                }
+                calendarSyncOutcome = .imported
+            case .review:
+                guard pendingCalendarPublish == nil, storedCalendarReceipts != nil else { return }
+                let review = try await client.review(local: original, whileCurrent: isUnedited)
+                guard isUnedited(), !Task.isCancelled else { return }
+                if let review { calendarPublishReview = .init(owner: work.owner, review: review) }
+                else { calendarSyncOutcome = .upToDate }
+            case .publish(let review):
+                guard review.local == original, pendingCalendarPublish == nil else { throw MediaServerError.invalidResponse }
+                do {
+                    try await client.publish(review, whileCurrent: isUnedited) { pending in
+                        guard pendingCalendarPublish == nil else { throw MediaServerError.invalidResponse }
+                        try saveCalendarReceipt(pending)
+                    }
+                } catch MoonbaseCalendarFilterSync.PublishError.refused {
+                    guard isCurrent(), var pending = pendingCalendarPublish else { return }
+                    pending.explicitlyRefused = true
+                    try saveCalendarReceipt(pending)
+                    calendarSyncOutcome = .needsVerification
+                    return
+                }
+                try await verifyCalendarPublish(client, whileCurrent: isCurrent)
+            case .verify:
+                try await verifyCalendarPublish(client, whileCurrent: isCurrent)
             }
-            var saved = ReleaseCalendarPreferences(data: preferenceData)
-            let current = saved.options(accountID: accountID)
-            guard MoonbaseCalendarFilters(current) == original else { throw MediaServerError.invalidResponse }
-            let applied = try selected.filters.applying(to: current, authorizedLibraries: selected.authorizedLibraries)
-            if applied != current {
-                saved.save(applied, accountID: accountID)
-                preferenceData = saved.data
-            }
-            calendarImportOutcome = .imported
         } catch where !Task.isCancelled && isCurrent() {
-            calendarImportOutcome = .rejected
+            switch work.action {
+            case .read: calendarSyncOutcome = .importRejected
+            case .review: calendarSyncOutcome = .publishRejected
+            case .publish, .verify:
+                calendarSyncOutcome = pendingCalendarPublish == nil ? .publishRejected : .needsVerification
+            }
         } catch {}
+    }
+
+    func verifyCalendarPublish(_ client: MoonbaseCalendarFilterSync, whileCurrent: () -> Bool) async throws {
+        guard let pending = pendingCalendarPublish else { return }
+        let result = try await client.verify(pending, whileCurrent: whileCurrent)
+        guard whileCurrent(), !Task.isCancelled, pendingCalendarPublish == pending else { return }
+        switch result {
+        case .confirmed:
+            try saveCalendarReceipt(nil)
+            calendarSyncOutcome = .published
+        case .reviewAgain:
+            try saveCalendarReceipt(nil)
+            calendarSyncOutcome = .reviewAgain
+        case .uncertain:
+            calendarSyncOutcome = .needsVerification
+        }
     }
 }
 #endif

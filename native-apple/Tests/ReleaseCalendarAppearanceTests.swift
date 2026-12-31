@@ -4,6 +4,50 @@ import XCTest
 
 final class ReleaseCalendarAppearanceTests: XCTestCase {
     #if os(iOS)
+    func testCalendarPublishShipsOnlyReviewedDifferencesAndExplicitAllLibraries() throws {
+        let defaults = ReleaseCalendarPreferences.Options()
+        let absent = try MoonbaseCalendarFilters()
+        XCTAssertTrue(MoonbaseCalendarFilters(defaults).changes(comparedWith: absent).isEmpty)
+
+        let remote = try MoonbaseCalendarFilters(json: [
+            "calendarShowMovies": true, "calendarShowEpisodes": false,
+            "calendarLibraryIds": ["authorized-shows"], "unknownCalendarSetting": true,
+        ])
+        let patch = MoonbaseCalendarFilters(defaults).changes(comparedWith: remote)
+        XCTAssertEqual(Set(patch.wire.keys), ["calendarShowEpisodes", "calendarLibraryIds"])
+        XCTAssertEqual(patch.wire["calendarShowEpisodes"] as? Bool, true)
+        XCTAssertEqual(patch.wire["calendarLibraryIds"] as? [String], [])
+        XCTAssertNil(patch.showsSpecials)
+        XCTAssertNil(patch.showsMovies)
+
+        let verified = try MoonbaseCalendarFilters(json: [
+            "calendarShowEpisodes": true, "calendarLibraryIds": [], "calendarShowSpecials": true,
+        ])
+        XCTAssertTrue(verified.contains(patch))
+        XCTAssertFalse(remote.contains(patch))
+        let pending = try JSONEncoder().encode(["exact-viewer": patch])
+        let restored = try JSONDecoder().decode([String: MoonbaseCalendarFilters].self, from: pending)
+        XCTAssertEqual(restored["exact-viewer"], patch)
+        XCTAssertNil(restored["another-viewer"])
+
+        let receipt = MoonbaseCalendarFilterSync.Pending(
+            patch: patch, reviewedMobile: remote, reviewedRevision: 100)
+        XCTAssertEqual(receipt.verification(revision: 100, mobile: remote, effective: remote), .uncertain)
+        XCTAssertEqual(receipt.verification(revision: 101, mobile: remote, effective: remote), .uncertain)
+        XCTAssertEqual(receipt.verification(revision: 101, mobile: verified, effective: verified), .confirmed)
+        let different = try MoonbaseCalendarFilters(json: [
+            "calendarShowEpisodes": false, "calendarLibraryIds": ["other-authorized-view"],
+        ])
+        XCTAssertEqual(receipt.verification(revision: 101, mobile: different, effective: different), .reviewAgain)
+        var refused = receipt
+        refused.explicitlyRefused = true
+        XCTAssertEqual(refused.verification(revision: 100, mobile: remote, effective: remote), .reviewAgain)
+        let serializedReceipt = try JSONEncoder().encode(receipt)
+        XCTAssertEqual(try JSONDecoder().decode(MoonbaseCalendarFilterSync.Pending.self, from: serializedReceipt), receipt)
+    }
+    #endif
+
+    #if os(iOS)
     func testMobileCalendarFilterImportPreservesOmissionsAndRejectsForeignLibraries() throws {
         let global = try MoonbaseCalendarFilters(json: [
             "calendarShowMovies": true, "calendarShowSpecials": true, "calendarLibraryIds": ["ordinary-films"],

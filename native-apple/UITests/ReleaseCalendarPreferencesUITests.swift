@@ -5,6 +5,164 @@ import UIKit
 
 final class ReleaseCalendarPreferencesUITests: XCTestCase {
     @MainActor
+    func testSignedIPhonePublishesOnlyReviewedMobileCalendarFilters() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_CALENDAR_PUBLISH_"
+        guard let address = environment[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let username = environment[prefix + "USER"], let password = environment[prefix + "PASSWORD"],
+              let key = environment[prefix + "KEY"] else { throw XCTSkip("Run with the installed Moonbase publish fixture.") }
+        struct Receipt: Decodable {
+            let attempts, accepted, wrongViewer, unexpectedWrites, appWrites: Int
+            let revised, lostAcknowledgement, exactMobileValues, exactResolvedValues, peerUnchanged: Bool
+            let unrelatedPreserved, globalAndTVPreserved: Bool
+            let readsAfterLoss: [String]
+        }
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ target: XCUIElement) {
+            for _ in 0..<8 {
+                if target.isHittable { break }
+                app.swipeUp()
+            }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+        }
+
+        func openSettings() {
+            let target = app.tabBars.buttons["Settings"].firstMatch
+            let collapsed = app.tabBars.buttons.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+            for _ in 0..<5 {
+                if target.isHittable { break }
+                if collapsed.exists, collapsed.isHittable { collapsed.tap() }
+                else { app.swipeDown() }
+            }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+            tap(app.buttons["settings.release-calendar"].firstMatch)
+            XCTAssertTrue(app.navigationBars["Calendar Settings"].waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func status(_ expected: String) {
+            let notice = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                "calendar.preferences.import-status", expected)).firstMatch
+            for _ in 0..<4 {
+                if notice.waitForExistence(timeout: 2) { break }
+                app.swipeUp()
+            }
+            XCTAssertTrue(notice.exists, app.debugDescription)
+        }
+
+        func receipt(_ phase: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/calendar-publish/" + phase))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if phase != "state" { request.httpMethod = "POST" }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let reviewAction = app.buttons["calendar.preferences.publish-filters"].firstMatch
+        let verification = app.buttons["calendar.preferences.verify-publish"].firstMatch
+        let review = app.navigationBars["Publish Calendar Filters"]
+        func startReview() {
+            tap(reviewAction)
+            XCTAssertTrue(review.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.descendants(matching: .any)["calendar.publish.review.episodes"].firstMatch.exists)
+            XCTAssertTrue(app.staticTexts["All Libraries"].firstMatch.exists, app.debugDescription)
+            XCTAssertFalse(app.descendants(matching: .any)["calendar.publish.review.movies"].firstMatch.exists)
+            XCTAssertFalse(app.descendants(matching: .any)["calendar.publish.review.specials"].firstMatch.exists)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        let prompt = app.sheets["Save Password?"].firstMatch
+        let notNow = prompt.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 4) {
+            notNow.tap()
+            if !prompt.waitForNonExistence(timeout: 2), notNow.isHittable {
+                notNow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(prompt.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+
+        openSettings()
+        tap(app.buttons["calendar.preferences.import-filters"].firstMatch)
+        status("Calendar Filters Imported")
+        tap(reviewAction)
+        status("Calendar Filters Already Up to Date")
+        XCTAssertFalse(review.exists)
+        let noChange = try await receipt()
+        XCTAssertEqual(noChange.attempts, 0)
+
+        let episodes = app.switches["calendar.preferences.episodes"].firstMatch
+        app.swipeDown()
+        app.swipeDown()
+        for _ in 0..<4 where !episodes.isHittable { app.swipeUp() }
+        XCTAssertTrue(episodes.isHittable, app.debugDescription)
+        XCTAssertGreaterThan(episodes.frame.midY, app.navigationBars["Calendar Settings"].frame.maxY + 100)
+        XCTAssertEqual(episodes.value as? String, "0")
+        let innerSwitch = episodes.switches.firstMatch
+        let toggle = innerSwitch.exists ? innerSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                                        : episodes.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5))
+        toggle.tap()
+        let episodeToggleEnabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in episodes.value as? String == "1" }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [episodeToggleEnabled], timeout: 5), .completed, app.debugDescription)
+        tap(app.buttons["calendar.preferences.libraries"].firstMatch)
+        tap(app.buttons["All Libraries"].firstMatch)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch)
+
+        startReview()
+        tap(review.buttons["Cancel"].firstMatch)
+        let cancelled = try await receipt()
+        XCTAssertEqual(cancelled.attempts, 0)
+
+        startReview()
+        let changed = try await receipt("revise")
+        XCTAssertTrue(changed.revised)
+        tap(review.buttons["Publish"].firstMatch)
+        status("Calendar Filters Could Not Be Published")
+        let refused = try await receipt()
+        XCTAssertEqual(refused.attempts, 0)
+
+        startReview()
+        tap(review.buttons["Publish"].firstMatch)
+        status("Calendar Publish Needs Verification")
+        let accepted = try await receipt()
+        XCTAssertEqual(accepted.attempts, 1)
+        XCTAssertEqual(accepted.accepted, 1)
+        XCTAssertTrue(accepted.lostAcknowledgement)
+        XCTAssertTrue(accepted.exactMobileValues && accepted.exactResolvedValues)
+        XCTAssertFalse(reviewAction.exists)
+
+        tap(app.navigationBars.buttons["BackButton"].firstMatch)
+        tap(app.buttons["settings.release-calendar"].firstMatch)
+        tap(verification)
+        status("Calendar Filters Published")
+        let verified = try await receipt()
+        XCTAssertEqual(verified.attempts, 1)
+        XCTAssertTrue(verified.readsAfterLoss.contains("/Moonfin/Settings"))
+        XCTAssertTrue(verified.readsAfterLoss.contains("/Moonfin/Settings/Resolved/mobile"))
+        XCTAssertTrue(verified.peerUnchanged && verified.unrelatedPreserved && verified.globalAndTVPreserved)
+        XCTAssertFalse(verification.exists)
+
+        tap(reviewAction)
+        status("Calendar Filters Already Up to Date")
+        let final = try await receipt()
+        XCTAssertEqual(final.attempts, 1)
+        XCTAssertEqual(final.wrongViewer + final.unexpectedWrites + final.appWrites, 0)
+    }
+
+    @MainActor
     func testSignedIPhoneImportsOnlyVerifiedMobileCalendarFilters() async throws {
         let env = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_CALENDAR_IMPORT_"
