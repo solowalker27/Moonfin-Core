@@ -3,6 +3,93 @@ import XCTest
 #if os(iOS)
 final class CompressedComicReaderUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinBooksTitlesFormatsKeepTheExactSelectedTitle() throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_JELLYFIN_BOOK_TITLES_"
+        guard let address = environment[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let username = environment[prefix + "USER"], let password = environment[prefix + "PASSWORD"],
+              let stockData = environment[prefix + "STOCK"]?.data(using: .utf8) else {
+            throw XCTSkip("Run with the signed iPhone stock Book Titles fixture.")
+        }
+        struct Stock: Decodable {
+            let library: String
+            let book: String
+            let audiobook: String
+            let comic: String
+            let privateBook: String
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: stockData)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15))
+        let passwordSheet = app.sheets["Save Password?"].firstMatch
+        let notNow = passwordSheet.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 3) {
+            notNow.tap()
+            if !passwordSheet.waitForNonExistence(timeout: 2), notNow.isHittable {
+                notNow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        for _ in 0..<5 where !libraries.isHittable {
+            if (home.value as? String)?.contains("Collapsed") == true { home.tap() }
+            else { app.swipeDown() }
+        }
+        XCTAssertTrue(libraries.isHittable, app.debugDescription)
+        libraries.tap()
+        XCTAssertTrue(app.navigationBars["Libraries"].waitForExistence(timeout: 8))
+        let library = app.descendants(matching: .any)["catalog.library.\(stock.library)"].firstMatch
+        tap(library, in: app)
+        XCTAssertTrue(app.buttons["catalog.library.books-series"].waitForExistence(timeout: 8))
+        let titlesLink = app.buttons["catalog.library.books-titles"].firstMatch
+        tap(titlesLink, in: app)
+        let titlesBar = app.navigationBars["Titles"].firstMatch
+        XCTAssertTrue(titlesBar.waitForExistence(timeout: 8))
+        let picker = app.segmentedControls["books.titles.format"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+        func title(_ id: String) -> XCUIElement { app.buttons["books.titles.item.\(id)"].firstMatch }
+        let identifiers = [stock.book, stock.audiobook, stock.comic]
+        XCTAssertTrue(identifiers.map(title).allSatisfy(\.exists))
+        XCTAssertFalse(title(stock.privateBook).exists)
+
+        for (label, id, name) in [("Books", stock.book, "Peregrine Field Guide"),
+                                  ("Audiobooks", stock.audiobook, "Peregrine Narration"),
+                                  ("Comics", stock.comic, "Wind Atlas Comic")] {
+            let option = picker.buttons[label].firstMatch
+            tap(option, in: app)
+            let exact = title(id)
+            XCTAssertTrue(exact.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(option.isSelected)
+            XCTAssertFalse(identifiers.filter { $0 != id }.map(title).contains(where: \.exists))
+            XCTAssertFalse(title(stock.privateBook).exists)
+            tap(exact, in: app)
+            XCTAssertTrue(app.staticTexts[name].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            tap(app.navigationBars.buttons.firstMatch, in: app)
+            XCTAssertTrue(titlesBar.waitForExistence(timeout: 8))
+            XCTAssertTrue(option.isSelected && exact.exists)
+            XCTAssertFalse(identifiers.filter { $0 != id }.map(title).contains(where: \.exists))
+        }
+
+        tap(picker.buttons["All"].firstMatch, in: app)
+        XCTAssertTrue(identifiers.map(title).allSatisfy(\.exists))
+        tap(titlesBar.buttons.firstMatch, in: app)
+        XCTAssertTrue(titlesLink.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["catalog.library.books-series"].exists)
+    }
+
+    @MainActor
     func testStockJellyfinBooksSeriesAndAuthorizedFolderGrouping() async throws {
         let data = ProcessInfo.processInfo.environment
         let keyPrefix = "MOONFIN_JELLYFIN_BOOK_SERIES_"

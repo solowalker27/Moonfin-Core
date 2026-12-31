@@ -98,6 +98,38 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
     }
     #endif
 
+    #if os(iOS)
+    func testJellyfinBookTitlesClassifiesKnownFormatsWithoutChangingSeriesScope() throws {
+        let response = Data("""
+        {
+          "TotalRecordCount": 7,
+          "Items": [
+            {"Id":"epub","Name":"Field Guide","Type":"Book","Path":"/titles/Field Guide.EPUB"},
+            {"Id":"audio","Name":"Field Narration","Type":"AudioBook","Path":"/titles/Field Narration.m4b"},
+            {"Id":"comic","Name":"Wind Atlas","Type":"Book","Path":"/titles/Wind Atlas.CBZ","SeriesName":"Maps"},
+            {"Id":"pathless","Name":"Pathless Book","Type":"Book"},
+            {"Id":"zip","Name":"Ordinary Archive","Type":"Book","Container":"zip"},
+            {"Id":"comic-source","Name":"Comic with Source","Type":"Book","MediaSources":[{"Id":"source","Container":"CBR"}]},
+            {"Id":"comic-file-name","Name":"Comic with Name","Type":"Book","FileName":"Map.cb7?version=2"}
+          ]
+        }
+        """.utf8)
+        let page = try JSONDecoder().decode(JellyfinBookTitles.Page.self, from: response)
+        let all = JellyfinBookTitles.Snapshot(titles: page.media.items, formats: page.formatByID)
+        XCTAssertEqual(all.choices, [.all, .books, .audiobooks, .comics])
+        XCTAssertEqual(all.titles(for: .books).map(\.id), ["epub", "pathless", "zip"])
+        XCTAssertEqual(all.titles(for: .audiobooks).map(\.id), ["audio"])
+        XCTAssertEqual(all.titles(for: .comics).map(\.id), ["comic", "comic-source", "comic-file-name"])
+        XCTAssertEqual(all.titles(for: .all).map(\.id), page.media.items.map(\.id))
+        let booksOnly = JellyfinBookTitles.Snapshot(titles: all.titles(for: .books), formats: page.formatByID)
+        XCTAssertEqual(booksOnly.choices, [.all])
+        let none = JellyfinBookTitles.Snapshot(titles: [], formats: [:])
+        XCTAssertEqual(none.choices, [.all])
+        XCTAssertTrue(none.titles(for: .books).isEmpty)
+        XCTAssertEqual(page.media.items.first(where: { $0.id == "comic" })?.seriesName, "Maps")
+    }
+    #endif
+
     func testCollectionDefaultMigratesLegacyChoicesAndKeepsExplicitOverrides() throws {
         let movies = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "movies", genreID: nil)
         let series = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "series", genreID: nil)

@@ -1102,7 +1102,7 @@ struct LibraryItemsView: View {
     }
 
     #if os(iOS)
-    private var bookSeriesScope: JellyfinBookSeries.Scope? {
+    private var localBooksScope: JellyfinBookSeries.Scope? {
         guard UIDevice.current.userInterfaceIdiom == .phone, genre == nil, studio == nil, initialFilter == .all,
               let accounts, !kidsModePolicy.enabled, !accounts.kidsMode.isEnabled,
               let viewer = catalog.server?.session, viewer.kind == .jellyfin, accounts.active == viewer,
@@ -1264,7 +1264,10 @@ struct LibraryItemsView: View {
         #if os(iOS)
         .toolbar { browseActions }
         .navigationDestination(for: JellyfinBookSeries.Scope.self) { scope in
-            JellyfinBookSeriesView(scope: scope, isCurrent: { bookSeriesScope == scope }, open: open)
+            JellyfinBookSeriesView(scope: scope, isCurrent: { localBooksScope == scope }, open: open)
+        }
+        .navigationDestination(for: JellyfinBookTitles.Route.self) { route in
+            JellyfinBookTitlesView(scope: route.scope, isCurrent: { localBooksScope == route.scope }, open: open)
         }
         #endif
         .navigationDestination(isPresented: Binding(get: { genreCollection != nil }, set: { if !$0 { closeGenreCollection() } })) {
@@ -1388,8 +1391,12 @@ struct LibraryItemsView: View {
 
     @ViewBuilder private var browseActions: some View {
         #if os(iOS)
-        if let bookSeriesScope {
-            NavigationLink(value: bookSeriesScope) {
+        if let localBooksScope {
+            NavigationLink(value: JellyfinBookTitles.Route(scope: localBooksScope)) {
+                Label("Titles", systemImage: "list.bullet")
+            }
+            .accessibilityIdentifier("catalog.library.books-titles")
+            NavigationLink(value: localBooksScope) {
                 Label("Series", systemImage: "books.vertical")
             }
             .accessibilityIdentifier("catalog.library.books-series")

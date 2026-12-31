@@ -116,8 +116,10 @@ struct JellyfinBookSeries {
         }
     }
 
-    static func books(in scope: Scope, whileCurrent isCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
-        try await items(in: scope, kinds: bookKinds, fields: "SeriesName,ParentId", whileCurrent: isCurrent)
+    static func books(in scope: Scope, fields: String = "SeriesName,ParentId",
+                      whileCurrent isCurrent: @MainActor () -> Bool,
+                      decodePage: (Data) throws -> MediaPage = { try JSONDecoder().decode(MediaPage.self, from: $0) }) async throws -> [MediaItem] {
+        try await items(in: scope, kinds: bookKinds, fields: fields, whileCurrent: isCurrent, decodePage: decodePage)
     }
 
     static func folders(in scope: Scope, whileCurrent isCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
@@ -125,7 +127,8 @@ struct JellyfinBookSeries {
     }
 
     private static func items(in scope: Scope, kinds: [String], fields: String,
-                              whileCurrent isCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
+                              whileCurrent isCurrent: @MainActor () -> Bool,
+                              decodePage: (Data) throws -> MediaPage = { try JSONDecoder().decode(MediaPage.self, from: $0) }) async throws -> [MediaItem] {
         let viewer = scope.viewer
         guard viewer.kind == .jellyfin, !viewer.token.isEmpty, !scope.libraryID.isEmpty else { throw MediaServerError.invalidURL }
         let server = MediaServer(session: viewer)
@@ -151,7 +154,7 @@ struct JellyfinBookSeries {
             let response = try await server.send(request)
             try Task.checkCancellation()
             guard await isCurrent() else { throw CancellationError() }
-            try pages.append(JSONDecoder().decode(MediaPage.self, from: response))
+            try pages.append(decodePage(response))
         } while !pages.isComplete
         return pages.items
     }
