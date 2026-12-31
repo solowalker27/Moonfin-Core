@@ -447,6 +447,149 @@ final class ReleaseCalendarCountdownUITests: XCTestCase {
     }
 
     @MainActor
+    func testFeaturedIPhoneCountdownSchedulesAndRemovesOnlyTheCurrentReleaseReminder() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard UIDevice.current.userInterfaceIdiom == .phone,
+              let address = environment["MOONFIN_COUNTDOWN_REMINDERS_URL"],
+              let origin = URL(string: address), origin.host == "127.0.0.1",
+              let key = environment["MOONFIN_COUNTDOWN_REMINDERS_KEY"] else {
+            throw XCTSkip("Run with the authorized iPhone Countdown reminder fixture.")
+        }
+        struct Receipt: Decodable {
+            let held, heldReturned: Bool
+            let viewer, peer: [String]
+            let mutations, reminderReads: [Event]
+            let playback, unexpected, unscoped: Int
+
+            struct Event: Decodable {
+                let owner: String
+                let method: String?
+                let key: String?
+                let status: Int?
+            }
+        }
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ element: XCUIElement) {
+            for _ in 0..<6 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+            element.tap()
+        }
+
+        func fixture(_ action: String = "state") async throws -> Receipt {
+            let endpoint = origin.appending(path: "fixture/countdown-reminders/" + action)
+            var request = URLRequest(url: endpoint)
+            if action != "state" { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func waitForFixture(_ matches: (Receipt) -> Bool) async throws {
+            for _ in 0..<16 {
+                if try await matches(fixture()) { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTFail("The expected companion request was not observed.")
+        }
+
+        func release(_ id: String) -> XCUIElement { app.buttons["calendar.release." + id].firstMatch }
+        func bell(_ id: String) -> XCUIElement { app.buttons["calendar.countdown.reminder." + id].firstMatch }
+        let calendar = app.navigationBars["Release Calendar"]
+        let options = app.buttons["calendar.options"].firstMatch
+        let timer = app.staticTexts["calendar.countdown.timer"].firstMatch
+
+        func expectLabel(_ label: String, on control: XCUIElement) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == YES AND label == %@", label),
+                                                    object: control)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 8), .completed, app.debugDescription)
+        }
+
+        func changeFeed(_ phase: String, id: String) async throws {
+            _ = try await fixture(phase)
+            tap(options)
+            tap(app.buttons["Include Unmonitored"].firstMatch)
+            XCTAssertTrue(release(id).waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        chooseCountdownInSettings(app)
+        selectCalendarTab("Home", in: app)
+        tap(app.buttons["home.release-calendar"].firstMatch)
+        XCTAssertTrue(calendar.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(timer.waitForExistence(timeout: 8))
+
+        let movie = bell("radarr:701:digital")
+        expectLabel("Remind me", on: movie)
+        tap(movie)
+        expectLabel("Remove Reminder", on: movie)
+        XCTAssertFalse(app.alerts["Release Reminder"].exists, "Readback confirmed the accepted Movie reminder.")
+        XCTAssertTrue(calendar.exists && release("radarr:701:digital").exists)
+        tap(movie)
+        expectLabel("Remind me", on: movie)
+
+        try await changeFeed("episode", id: "sonarr:702")
+        XCTAssertFalse(movie.exists)
+        let episode = bell("sonarr:702")
+        expectLabel("Remind me", on: episode)
+        tap(episode)
+        expectLabel("Remove Reminder", on: episode)
+        tap(episode)
+        expectLabel("Remind me", on: episode)
+        XCTAssertTrue(calendar.exists && timer.exists)
+
+        _ = try await fixture("hold")
+        tap(episode)
+        try await waitForFixture(\.held)
+        try await changeFeed("ready", id: "radarr:704:digital")
+        XCTAssertFalse(timer.exists)
+        XCTAssertFalse(bell("radarr:704:digital").exists)
+        _ = try await fixture("release")
+        try await waitForFixture(\.heldReturned)
+        XCTAssertFalse(episode.exists)
+        XCTAssertFalse(app.alerts["Release Reminder"].exists)
+
+        try await changeFeed("unkeyed", id: "sonarr:705")
+        XCTAssertTrue(timer.waitForExistence(timeout: 8))
+        XCTAssertFalse(bell("sonarr:705").exists)
+
+        tap(options)
+        tap(app.buttons["Calendar Settings"].firstMatch)
+        let reminders = app.switches["calendar.preferences.reminders"].firstMatch
+        for _ in 0..<5 where !reminders.isHittable { app.swipeUp() }
+        XCTAssertEqual(reminders.value as? String, "1")
+        let toggle = reminders.switches.firstMatch
+        tap(toggle.exists ? toggle : reminders)
+        XCTAssertEqual(reminders.value as? String, "0")
+        tap(app.navigationBars["Calendar Settings"].buttons["Done"].firstMatch)
+        let before = try await fixture()
+        try await changeFeed("movie", id: "radarr:701:digital")
+        XCTAssertTrue(timer.exists)
+        XCTAssertFalse(movie.exists)
+
+        let after = try await fixture()
+        XCTAssertEqual(after.mutations.compactMap(\.method), ["POST", "DELETE", "POST", "DELETE"])
+        XCTAssertEqual(after.mutations.compactMap(\.key), ["movie:701", "movie:701", "episode:702:2:3", "episode:702:2:3"])
+        XCTAssertEqual(after.mutations.compactMap(\.status), [503, 204, 200, 204])
+        XCTAssertTrue(after.mutations.allSatisfy { $0.owner == "viewer" })
+        XCTAssertEqual(after.reminderReads.count, before.reminderReads.count)
+        XCTAssertEqual(after.viewer, ["movie:703"])
+        XCTAssertEqual(after.peer, ["episode:702:2:3"])
+        XCTAssertEqual(after.playback + after.unexpected + after.unscoped, 0)
+    }
+
+    @MainActor
     func testAgendaBellsConfirmExactMovieAndEpisodeRemindersWithoutOpeningDetails() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_CALENDAR_AGENDA_REMINDERS_URL"],
               URL(string: address)?.host == "127.0.0.1" else {

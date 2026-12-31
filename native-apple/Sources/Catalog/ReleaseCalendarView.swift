@@ -51,10 +51,36 @@ struct ReleaseCalendarView: View {
         let parentID: String
     }
 
-    @State private var agendaReminderSnapshot: (owner: ServerSession, keys: Set<String>)?
-    @State private var agendaReminderRead: UUID?
-    @State private var agendaReminderPending = false
-    @State private var showsAgendaReminderError = false
+    private struct InlineReminderViewer: Equatable {
+        let session: ServerSession
+        let profile: UUID
+    }
+
+    private enum InlineReminderPlacement: Equatable {
+        case agenda(ReleaseCalendarAgendaPeriod)
+        case countdown
+
+        var accessibilityPrefix: String {
+            switch self {
+            case .agenda: "calendar.agenda.reminder."
+            case .countdown: "calendar.countdown.reminder."
+            }
+        }
+    }
+
+    private struct InlineReminderScope: Equatable {
+        let viewer: InlineReminderViewer
+        let placement: InlineReminderPlacement
+        let query: Query
+        let entriesRevision: Int
+        let releaseID: String
+        let key: String
+    }
+
+    @State private var inlineReminderSnapshot: (viewer: InlineReminderViewer, keys: Set<String>)?
+    @State private var inlineReminderRead: UUID?
+    @State private var inlineReminderMutation: Task<Void, Never>?
+    @State private var showsInlineReminderError = false
     @State private var tabletRelease: TabletRelease?
     @State private var tabletAgendaSelection: String?
 
@@ -172,13 +198,33 @@ struct ReleaseCalendarView: View {
     }
 
     #if os(iOS)
-    private var agendaReminderOwner: ServerSession? {
-        let owner = client.server.session
-        guard showsAgendaPeriods, availability.supportsReminders, preferences.offersReminders,
-              agendaAccounts?.active == owner, agendaKidsMode.allows(.calendar),
-              entries.contains(where: { $0.playableID == nil && $0.reminderKey != nil })
-        else { return nil }
-        return owner
+    private var inlineReminderViewer: InlineReminderViewer? {
+        let session = client.server.session
+        guard session.kind == .jellyfin, !session.token.isEmpty, availability.supportsReminders,
+              preferences.offersReminders, agendaKidsMode.allows(.calendar), let agendaAccounts,
+              agendaAccounts.active == session else { return nil }
+        return .init(session: session, profile: agendaAccounts.activeProfileRevision)
+    }
+
+    private var showsInlineCountdownReminders: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && display == .countdown
+            && !waitingForReleases && !waitingForProgress && error == nil
+    }
+
+    private var featuredCountdownReminderEntry: ReleaseCalendarEntry? {
+        guard showsInlineCountdownReminders else { return nil }
+        let countdown = ReleaseCalendarCountdown(entries: visibleEntries, now: .now, calendar: calendar)
+        guard countdown.target != nil, let featured = countdown.featured,
+              featured.playableID == nil, featured.reminderKey != nil else { return nil }
+        return featured
+    }
+
+    private var inlineReminderReadViewer: InlineReminderViewer? {
+        guard let viewer = inlineReminderViewer else { return nil }
+        if showsAgendaPeriods {
+            return entries.contains { $0.playableID == nil && $0.reminderKey != nil } ? viewer : nil
+        }
+        return featuredCountdownReminderEntry == nil ? nil : viewer
     }
     #endif
 
@@ -372,12 +418,13 @@ struct ReleaseCalendarView: View {
         .onChange(of: agendaPeriod) { _, _ in
             if usesTabletAgendaLayout { tabletAgendaSelection = nil }
         }
-        .task(id: agendaReminderOwner) { await loadAgendaReminders() }
+        .task(id: inlineReminderReadViewer) { await loadInlineReminders() }
         .refreshable {
             await load(force: true)
-            await loadAgendaReminders()
+            await loadInlineReminders()
         }
-        .alert("Release Reminder", isPresented: $showsAgendaReminderError) {
+        .onDisappear { inlineReminderMutation?.cancel() }
+        .alert("Release Reminder", isPresented: $showsInlineReminderError) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Couldn't save the reminder")
@@ -733,6 +780,9 @@ struct ReleaseCalendarView: View {
                 }
                 countdownLink(featured, slot: .featured, now: now)
                 #if os(iOS)
+                if countdown.target != nil, let reminder = inlineReminder(for: featured, placement: .countdown) {
+                    inlineReminderButton(featured, scope: reminder.scope, isSet: reminder.isSet)
+                }
                 countdownSeriesAction(for: featured)
                 countdownMovieAction(for: featured)
                 #endif
@@ -973,7 +1023,7 @@ struct ReleaseCalendarView: View {
             .accessibilityAddTraits(isPreviewed ? .isSelected : [])
 
             Group {
-                if let reminder = inlineAgendaReminder(for: entry) {
+                if let reminder = inlineReminder(for: entry, placement: .agenda(agendaPeriod)) {
                     agendaRowWithReminder(entry, reminder: reminder) {
                         row.buttonStyle(.plain)
                     }
@@ -982,7 +1032,7 @@ struct ReleaseCalendarView: View {
                 }
             }
             .listRowBackground(isPreviewed ? Color.accentColor.opacity(0.12) : nil)
-        } else if let reminder = inlineAgendaReminder(for: entry) {
+        } else if let reminder = inlineReminder(for: entry, placement: .agenda(agendaPeriod)) {
             agendaRowWithReminder(entry, reminder: reminder) {
                 ordinaryReleaseLink(entry, presentation: presentation, now: now)
             }
@@ -1005,75 +1055,104 @@ struct ReleaseCalendarView: View {
     }
 
     #if os(iOS)
-    private func inlineAgendaReminder(for entry: ReleaseCalendarEntry) -> (key: String, isSet: Bool)? {
-        guard let owner = agendaReminderOwner, let snapshot = agendaReminderSnapshot, snapshot.owner == owner,
-              entry.playableID == nil, let key = entry.reminderKey else { return nil }
-        return (key, snapshot.keys.contains(key))
+    private func authorizesInlineReminder(_ scope: InlineReminderScope, entry: ReleaseCalendarEntry) -> Bool {
+        guard inlineReminderViewer == scope.viewer, query == scope.query, entriesRevision == scope.entriesRevision,
+              entry.id == scope.releaseID, entry.playableID == nil, entry.reminderKey == scope.key else { return false }
+        switch scope.placement {
+        case .agenda(let period):
+            let day = calendar.startOfDay(for: entry.date)
+            return showsAgendaPeriods && agendaPeriod == period
+                && !period.orderedDays([day], now: .now, calendar: calendar).isEmpty
+                && visibleEntries.contains { $0.id == entry.id && $0.playableID == nil && $0.reminderKey == scope.key }
+        case .countdown:
+            guard let featured = featuredCountdownReminderEntry else { return false }
+            return featured.id == entry.id && featured.reminderKey == scope.key
+        }
     }
 
-    private func agendaRowWithReminder<Row: View>(_ entry: ReleaseCalendarEntry, reminder: (key: String, isSet: Bool),
+    private func inlineReminder(for entry: ReleaseCalendarEntry, placement: InlineReminderPlacement)
+        -> (scope: InlineReminderScope, isSet: Bool)? {
+        guard let viewer = inlineReminderViewer, let snapshot = inlineReminderSnapshot, snapshot.viewer == viewer,
+              entry.playableID == nil, let key = entry.reminderKey else { return nil }
+        switch placement {
+        case .agenda:
+            guard showsAgendaPeriods else { return nil }
+        case .countdown:
+            guard showsInlineCountdownReminders else { return nil }
+        }
+        let scope = InlineReminderScope(viewer: viewer, placement: placement, query: query,
+                                        entriesRevision: entriesRevision, releaseID: entry.id, key: key)
+        return (scope, snapshot.keys.contains(key))
+    }
+
+    private func agendaRowWithReminder<Row: View>(_ entry: ReleaseCalendarEntry,
+                                                   reminder: (scope: InlineReminderScope, isSet: Bool),
                                                    @ViewBuilder row: () -> Row) -> some View {
         HStack(spacing: 8) {
             row()
                 .frame(maxWidth: .infinity, alignment: .leading)
-            agendaReminderButton(entry, key: reminder.key, isSet: reminder.isSet)
+            inlineReminderButton(entry, scope: reminder.scope, isSet: reminder.isSet)
         }
     }
 
-    private func agendaReminderButton(_ entry: ReleaseCalendarEntry, key: String, isSet: Bool) -> some View {
+    private func inlineReminderButton(_ entry: ReleaseCalendarEntry, scope: InlineReminderScope, isSet: Bool) -> some View {
         let title = isSet ? LocalizedStringKey("Remove Reminder") : LocalizedStringKey("Remind me")
+        let symbol = isSet ? "bell.fill" : "bell"
         return Button {
-            Task { await setAgendaReminder(!isSet, entry: entry, key: key) }
+            guard inlineReminderMutation == nil else { return }
+            inlineReminderMutation = Task {
+                await setInlineReminder(!isSet, entry: entry, scope: scope)
+                inlineReminderMutation = nil
+            }
         } label: {
-            Label(title, systemImage: isSet ? "bell.fill" : "bell")
-                .labelStyle(.iconOnly)
-                .frame(minWidth: 44, minHeight: 44)
+            if scope.placement == .countdown {
+                Label(title, systemImage: symbol)
+            } else {
+                Label(title, systemImage: symbol)
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
         }
         .buttonStyle(.borderless)
-        .disabled(agendaReminderPending)
-        .accessibilityIdentifier("calendar.agenda.reminder.\(entry.id)")
+        .disabled(inlineReminderMutation != nil)
+        .accessibilityIdentifier(scope.placement.accessibilityPrefix + entry.id)
     }
 
-    private func loadAgendaReminders() async {
-        guard let owner = agendaReminderOwner else {
-            agendaReminderSnapshot = nil
+    private func loadInlineReminders() async {
+        guard let viewer = inlineReminderReadViewer else {
+            if inlineReminderSnapshot?.viewer != inlineReminderViewer { inlineReminderSnapshot = nil }
             return
         }
-        guard !agendaReminderPending else { return }
+        guard inlineReminderMutation == nil else { return }
         let read = UUID()
-        agendaReminderRead = read
+        inlineReminderRead = read
         let keys = try? await client.reminderKeys()
-        guard !Task.isCancelled, agendaReminderRead == read, agendaReminderOwner == owner else { return }
-        agendaReminderSnapshot = keys.map { (owner, $0) }
+        guard !Task.isCancelled, inlineReminderRead == read, inlineReminderReadViewer == viewer else { return }
+        inlineReminderSnapshot = keys.map { (viewer, $0) }
     }
 
-    private func setAgendaReminder(_ enabled: Bool, entry: ReleaseCalendarEntry, key: String) async {
-        guard let owner = agendaReminderOwner, !agendaReminderPending,
-              agendaReminderSnapshot?.owner == owner else { return }
-        let period = agendaPeriod
-        agendaReminderPending = true
-        agendaReminderRead = nil
-        defer { agendaReminderPending = false }
+    private func setInlineReminder(_ enabled: Bool, entry: ReleaseCalendarEntry, scope: InlineReminderScope) async {
+        guard !Task.isCancelled, inlineReminderSnapshot?.viewer == scope.viewer,
+              authorizesInlineReminder(scope, entry: entry) else { return }
+        inlineReminderRead = nil
         do {
             var keys = try await client.reminderKeys()
-            let day = calendar.startOfDay(for: entry.date)
-            guard !Task.isCancelled, agendaReminderOwner == owner, agendaPeriod == period,
-                  !period.orderedDays([day], now: .now, calendar: calendar).isEmpty,
-                  visibleEntries.contains(where: { $0.id == entry.id && $0.playableID == nil && $0.reminderKey == key })
-            else { return }
-            if keys.contains(key) != enabled {
+            guard !Task.isCancelled, authorizesInlineReminder(scope, entry: entry) else { return }
+            if keys.contains(scope.key) != enabled {
                 // A lost acknowledgement may follow an accepted change. Confirm it before presenting state.
                 try? await client.setReminder(enabled, entry: entry)
-                guard !Task.isCancelled, agendaReminderOwner == owner else { return }
+                guard !Task.isCancelled, inlineReminderViewer == scope.viewer else { return }
                 keys = try await client.reminderKeys()
             }
-            guard !Task.isCancelled, agendaReminderOwner == owner else { return }
-            agendaReminderSnapshot = (owner, keys)
-            showsAgendaReminderError = keys.contains(key) != enabled
+            guard !Task.isCancelled, inlineReminderViewer == scope.viewer else { return }
+            inlineReminderSnapshot = (scope.viewer, keys)
+            if authorizesInlineReminder(scope, entry: entry) {
+                showsInlineReminderError = keys.contains(scope.key) != enabled
+            }
         } catch {
-            guard !Task.isCancelled, agendaReminderOwner == owner else { return }
-            agendaReminderSnapshot = nil
-            showsAgendaReminderError = true
+            guard !Task.isCancelled, authorizesInlineReminder(scope, entry: entry) else { return }
+            inlineReminderSnapshot = nil
+            showsInlineReminderError = true
         }
     }
     #endif

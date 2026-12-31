@@ -1128,6 +1128,8 @@ Run `python3 native-apple/Integration/run-live-jellyfin-iphone-upcoming-merge.py
 
 Run `python3 native-apple/Integration/run-live-jellyfin-iphone-calendar-view-preferences.py MOONBASE_ARCHIVE` with a required `--receipt` to probe the four Mobile Calendar view settings. Supply a dedicated iPhone simulator UDID plus fresh `--derived-data` and `--result-bundle` paths for the signed checks. The runner installs the test build and prepares the app container with persisted old device preferences before its first launch. Stock Jellyfin supplies two ordinary authorized viewers and installed Moonbase supplies the actual settings protocol. Authored Calendar and properly viewer-scoped progress responses let the signed case verify deliberate legacy adoption, profile switches, Home and Calendar visibility, temporary Month Grid, and exact read-only recovery.
 
+Run `python3 native-apple/Integration/run-iphone-calendar-countdown-reminders-fixture.py IPHONE_UDID --derived-data BUILD --result-bundle RESULT --receipt RECEIPT` for the signed featured Countdown reminder test. The loopback Jellyfin and Moonbase contract exercises the current counting Movie and Episode, authorized schedule and removal, readback after a lost response, and a held request whose featured release changes before the write. It also checks playable, unidentified and disabled states. Physical notification delivery is outside this fixture.
+
 
 
 
